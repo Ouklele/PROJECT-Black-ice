@@ -7,7 +7,6 @@ import type {
   ModuleEvent,
 } from '../core/types';
 import {
-  addInjury,
   createPlayer,
   damagePlayer,
   makeInjury,

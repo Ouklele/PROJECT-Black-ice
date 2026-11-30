@@ -191,13 +191,12 @@ export function damagePlayer(
   }
 
   if (next.health <= 0) {
-    next = {
+    next = syncConditions({
       ...next,
       health: 0,
       alive: false,
       deathCause: cause,
-      conditions: syncConditions(next),
-    };
+    });
     events.push({ tone: 'bad', text: `Смерть: ${cause}` });
   }
 
@@ -281,13 +280,12 @@ export function tickPlayer(state: PlayerState, hours: number, context: PlayerTic
     }
 
     if (next.health <= 0) {
-      next = {
+      next = syncConditions({
         ...next,
         health: 0,
         alive: false,
         deathCause: next.deathCause ?? 'Тело не выдержало холода и крови',
-        conditions: syncConditions(next),
-      };
+      });
       events.push({ tone: 'bad', text: 'Свет в переулке гаснет.' });
       break;
     }
@@ -307,7 +305,7 @@ export function isDead(state: PlayerState): boolean {
   return !state.alive || state.health <= 0;
 }
 
-function syncConditions(state: PlayerState): string[] {
+function syncConditions(state: PlayerState): PlayerState {
   const conditions = new Set<string>();
   if (state.hunger >= 70) {
     conditions.add('Голод');
@@ -327,5 +325,5 @@ function syncConditions(state: PlayerState): string[] {
   if (state.stamina <= 15) {
     conditions.add('Истощение');
   }
-  return [...conditions];
+  return { ...state, conditions: [...conditions] };
 }
