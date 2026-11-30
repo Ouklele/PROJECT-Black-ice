@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="PROJECT: BLACK ICE">
+  <defs>
+    <linearGradient id="ice" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#e2faff" />
+      <stop offset="0.5" stop-color="#9fe8ff" />
+      <stop offset="1" stop-color="#3d7284" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="#06080b" />
+  <path d="M256 116 368 256 256 396 144 256Z" fill="none" stroke="url(#ice)" stroke-width="16" stroke-linejoin="round" />
+  <path d="m256 170 44 86-44 86-44-86Z" fill="url(#ice)" />
+  <path d="m256 204 22 52-22 52-22-52Z" fill="#06080b" opacity="0.8" />
+  <path d="M176 306 216 330l14 38M336 306l-40 24-14 38" fill="none" stroke="#d08a5a" stroke-width="9" stroke-linecap="round" />
+</svg>

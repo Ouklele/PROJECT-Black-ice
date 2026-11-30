@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="PROJECT: BLACK ICE">
+  <defs>
+    <linearGradient id="ice" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d9f7ff" />
+      <stop offset="0.45" stop-color="#9fe8ff" />
+      <stop offset="1" stop-color="#3d7284" />
+    </linearGradient>
+    <linearGradient id="road" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b2831" />
+      <stop offset="1" stop-color="#06080b" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="#06080b" />
+  <rect x="10" y="10" width="492" height="492" rx="88" fill="none" stroke="#1b2831" stroke-width="2" />
+  <path d="M256 44 420 256 256 468 92 256Z" fill="url(#road)" stroke="#1b2831" stroke-width="3" />
+  <path d="M256 76 366 256 256 436 146 256Z" fill="none" stroke="#243844" stroke-width="6" />
+  <path d="M256 104 330 256 256 408 182 256Z" fill="none" stroke="url(#ice)" stroke-width="10" stroke-linejoin="round" />
+  <path d="m256 150 38 106-38 106-38-106Z" fill="url(#ice)" opacity="0.92" />
+  <path d="m256 178 20 78-20 78-20-78Z" fill="#06080b" opacity="0.75" />
+  <path d="M162 322 214 352l18 46M350 322l-52 30-18 46" fill="none" stroke="#d08a5a" stroke-width="7" stroke-linecap="round" opacity="0.85" />
+  <path d="M120 150h46M120 166h28M346 362h46M364 378h28" stroke="#5f93a3" stroke-width="5" stroke-linecap="round" opacity="0.6" />
+  <rect x="36" y="36" width="440" height="440" rx="70" fill="none" stroke="url(#ice)" stroke-width="2" opacity="0.18" />
+</svg>
