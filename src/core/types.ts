@@ -43,6 +43,23 @@ export interface Injury {
   permanent: boolean;
 }
 
+/**
+ * Профиль встреченного персонажа. Хранится в состоянии игрока, чтобы характер
+ * и отношение NPC переживали сохранение между ходами.
+ */
+export interface NpcProfile {
+  id: string;
+  name: string;
+  alias?: string;
+  role: string;
+  /** Набор черт (id или читаемые названия из npcTraits.ts). */
+  traits: string[];
+  /** Отношение к игроку: −100 (ненависть) … +100 (верность). */
+  attitude: number;
+  notes?: string;
+  metAtHour: number;
+}
+
 export interface PlayerState {
   id: string;
   name: string;
@@ -50,6 +67,20 @@ export interface PlayerState {
   age: number;
   origin: string;
   district: string;
+  /** Архетип из создания персонажа; задаёт тон режиссёру. */
+  archetype: string;
+  /** Крючки биографии: факты, за которые цепляется ИИ-режиссёр. */
+  bioNotes: string[];
+  /** Реестр встреченных NPC — сохраняется между ходами. */
+  activeNpcs: NpcProfile[];
+  /** Страна пребывания (ISO-подобный код: RU, GB, DE, JP, US). */
+  currentCountry: string;
+  /** Город пребывания. */
+  currentCity: string;
+  /** Навыки языков 0..100, ключи — коды: ru, en, de, ja. */
+  languages: Record<string, number>;
+  /** Имущество и инвентарь: документы, техника, транспорт, улики. */
+  inventory: InventoryItem[];
   health: number;
   stamina: number;
   hunger: number;
@@ -64,7 +95,25 @@ export interface PlayerState {
   reputation: number;
 }
 
-export type LedgerKind = 'income' | 'expense' | 'rent' | 'debt' | 'fine';
+/** Данные, собранные стартовым меню и конструктором персонажа. */
+export interface NewGameSetup {
+  name?: string;
+  alias?: string;
+  age?: number;
+  origin?: string;
+  district?: string;
+  archetype?: string;
+  bioNotes?: string[];
+  traits?: string[];
+  startingCash?: number;
+  startingDebt?: number;
+  country?: string;
+  city?: string;
+  currencyCode?: CurrencyCode;
+  languages?: Record<string, number>;
+}
+
+export type LedgerKind = 'income' | 'expense' | 'rent' | 'debt' | 'fine' | 'transfer';export type CurrencyCode = 'RUB' | 'GBP' | 'EUR' | 'USD';
 
 export interface LedgerEntry {
   id: string;
@@ -73,17 +122,41 @@ export interface LedgerEntry {
   amount: number;
   balanceAfter: number;
   kind: LedgerKind;
+  /** Валюта записи на момент операции. */
+  currency?: CurrencyCode;
 }
 
 export interface EconomyState {
+  /** Наличные в кармане. */
   cash: number;
-  bank: number;
+  /** Деньги на банковской карте. */
+  card: number;
+  /** Долг (в валюте текущего региона). */
   debt: number;
+  /** Валюта региона, в котором находится игрок. */
+  currencyCode: CurrencyCode;
   dailyInterestRate: number;
   rentPerDay: number;
   ledger: LedgerEntry[];
   lastSettledDay: number;
   collectorStrikes: number;
+}
+
+export type InventoryKind =
+  | 'document'
+  | 'device'
+  | 'weapon'
+  | 'clothing'
+  | 'vehicle'
+  | 'property'
+  | 'evidence'
+  | 'misc';
+
+export interface InventoryItem {
+  id: string;
+  label: string;
+  kind: InventoryKind;
+  note?: string;
 }
 
 export interface CrimeRecord {

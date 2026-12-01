@@ -1,9 +1,11 @@
 import './style.css';
-import type { ActionId, GameState } from './core/types';
+import type { ActionId, GameState, NewGameSetup } from './core/types';
 import { loadGame, saveGame } from './core/persistence';
 import { createNewGame, dispatch } from './game/gameEngine';
 import { mountUI } from './ui/dossier';
 import type { AiUiState } from './ui/dossier';
+import { mountStartFlow } from './ui/startFlow';
+import type { StartFlowHandle } from './ui/startFlow';
 import { NoirAudioEngine } from './audio/noirAudio';
 import { loadAiSettings, runFreeAction, saveAiSettings, testAiConnection } from './ai/gameMaster';
 
@@ -14,17 +16,46 @@ if (!root) {
 }
 
 const loaded = loadGame();
+let hasSave = loaded !== null;
 let state: GameState = loaded ?? createNewGame();
-
-if (!loaded) {
-  saveGame(state);
-}
 
 const audio = new NoirAudioEngine(0.55);
 const ai: AiUiState = {
   settings: loadAiSettings(),
   busy: false,
 };
+
+let startFlow: StartFlowHandle | null = null;
+
+function startNewGame(setup: NewGameSetup): void {
+  state = createNewGame(undefined, setup);
+  hasSave = true;
+  saveGame(state);
+  syncAtmosphere();
+  ui.render(state);
+  audio.playSfx('click');
+}
+
+/** Меню и конструктор персонажа: открываются на старте и по «НОВОЕ ДОСЬЕ». */
+function openStartFlow(): void {
+  if (startFlow) {
+    return;
+  }
+  startFlow = mountStartFlow({
+    hasSave,
+    onStart(setup) {
+      startFlow = null;
+      startNewGame(setup);
+    },
+    onContinue() {
+      startFlow = null;
+      saveGame(state);
+      hasSave = true;
+      syncAtmosphere();
+      ui.render(state);
+    },
+  });
+}
 
 function syncAtmosphere(): void {
   audio.startAmbient(state.weather.kind);
@@ -33,7 +64,10 @@ function syncAtmosphere(): void {
 const ui = mountUI(root, {
   ai,
   onAction(action: ActionId) {
-    audio.playSfx('click');
+    if (action === 'new') {
+      openStartFlow();
+      return;
+    }
     state = dispatch(state, action);
     saveGame(state);
     syncAtmosphere();
@@ -70,6 +104,7 @@ const ui = mountUI(root, {
 });
 
 ui.render(state);
+openStartFlow();
 
 // Браузеры блокируют звук до первого жеста: будим контекст и запускаем эмбиент.
 window.addEventListener(

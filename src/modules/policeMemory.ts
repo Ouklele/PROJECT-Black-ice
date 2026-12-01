@@ -108,3 +108,72 @@ export function wantedLabel(state: PoliceState): string {
 export function policePressure(state: PoliceState): number {
   return clamp(state.heat / 100, 0, 1);
 }
+
+// Пороговые значения внимания. Всё, что ниже NOTICED_HEAT, ещё не повод
+// смотреть в сторону игрока; дальше идут «карандаш», «ориентировка» и т.д.
+const NOTICED_HEAT = 12;
+const DISTRICT_HEAT = 35;
+const SERIOUS_HEAT = 60;
+const CRITICAL_HEAT = 80;
+const GRAVE_SEVERITY = 30;
+
+export function policeAttentionLabel(state: PoliceState): string {
+  if (state.heat >= CRITICAL_HEAT) {
+    return 'КРИТИЧЕСКОЕ';
+  }
+  if (state.heat >= SERIOUS_HEAT) {
+    return 'ВЫСОКОЕ';
+  }
+  if (state.heat >= DISTRICT_HEAT) {
+    return 'ПОВЫШЕННОЕ';
+  }
+  if (state.heat >= NOTICED_HEAT) {
+    return 'УМЕРЕННОЕ';
+  }
+  return 'НИЗКОЕ';
+}
+
+export function policeStatusLabel(state: PoliceState): string {
+  if (state.wantedLevel >= 4) {
+    return 'ЗАДЕРЖАНИЕ ПРИ КОНТАКТЕ';
+  }
+  if (state.warrant || state.wantedLevel >= 3) {
+    return 'ФЕДЕРАЛЬНЫЙ РОЗЫСК / ОРДЕР';
+  }
+  if (state.heat >= DISTRICT_HEAT || state.wantedLevel >= 2) {
+    return 'ОРИЕНТИРОВКА ПО РАЙОНУ';
+  }
+  if (state.records.length > 0 || state.heat >= NOTICED_HEAT) {
+    return 'НА КАРАНДАШЕ У ОПЕРАТИВНИКОВ';
+  }
+  return 'ВНЕ ПОЛЯ ЗРЕНИЯ';
+}
+
+export function policeStatusHint(state: PoliceState): string {
+  if (state.wantedLevel >= 4) {
+    return 'На каждом выезде ждут засада и наручники, счёт заблокирован, документы уже в базе.';
+  }
+  if (state.warrant || state.wantedLevel >= 3) {
+    return 'Счёт могут заблокировать, а на выездах — засада, разговоры с патрулём заканчиваются задержанием.';
+  }
+  if (state.heat >= DISTRICT_HEAT || state.wantedLevel >= 2) {
+    return 'Могут задержать для беседы, карту пробивают по базе, лишняя остановка — уже риск.';
+  }
+  if (state.records.length > 0 || state.heat >= NOTICED_HEAT) {
+    return 'Патрули не дёргают, но при проверке документов пробьют по базе и вспомнят каждый эпизод.';
+  }
+  return 'Пока не интересует никого, кроме уличных камер, но осторожность всё равно не лишняя.';
+}
+
+export function describeEvidence(record: CrimeRecord): string {
+  const title = record.label.trim().length > 0 ? record.label.trim() : 'Эпизод без названия';
+  const witnesses = record.witnesses ? 'свидетели: да' : 'свидетели: нет';
+  const evidence = record.evidence ? 'улики: есть' : 'улики: нет';
+  const weight = record.severity >= GRAVE_SEVERITY ? 'тяжкий эпизод' : 'мелкий эпизод';
+  const status = record.closed ? 'закрыт' : 'в работе';
+  return `${title} · ${witnesses} · ${evidence} · ${weight} · ${status}`;
+}
+
+export function openEpisodes(state: PoliceState): CrimeRecord[] {
+  return state.records.filter((record) => !record.closed);
+}

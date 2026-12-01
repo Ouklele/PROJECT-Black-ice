@@ -1,5 +1,5 @@
 import { SeededRng, clamp, round1 } from '../core/rng';
-import type { Injury, ModuleEvent, PlayerState } from '../core/types';
+import type { Injury, InventoryItem, ModuleEvent, NewGameSetup, NpcProfile, PlayerState } from '../core/types';
 
 const FIRST_NAMES = [
   'Марк',
@@ -80,7 +80,7 @@ export interface DamageResult {
   died: boolean;
 }
 
-export function createPlayer(seed: number): PlayerState {
+export function createPlayer(seed: number, setup: NewGameSetup = {}): PlayerState {
   const rng = new SeededRng(seed ^ 0x1ce1ce1);
   const first = rng.pick(FIRST_NAMES);
   const last = rng.pick(LAST_NAMES);
@@ -93,13 +93,23 @@ export function createPlayer(seed: number): PlayerState {
     }
   }
 
-  return {
+  const base: PlayerState = {
     id: `player-${seed.toString(16)}`,
-    name: `${first} ${last}`,
-    alias,
+    name: `${first} ${last}`,    alias,
     age: rng.int(23, 41),
     origin: rng.pick(ORIGINS),
     district: rng.pick(DISTRICTS),
+    archetype: 'Неопознанный',
+    bioNotes: [],
+    activeNpcs: [],
+    currentCountry: 'RU',
+    currentCity: 'Москва',
+    languages: { ru: 100 },
+    inventory: [
+      { id: 'passport-ru', label: 'Паспорт РФ', kind: 'document' },
+      { id: 'phone-basic', label: 'Кнопочный телефон', kind: 'device' },
+      { id: 'cigarettes-cheap', label: 'Пачка дешёвых сигарет', kind: 'misc' },
+    ],
     health: 100,
     stamina: rng.int(72, 88),
     hunger: rng.int(18, 34),
@@ -111,6 +121,139 @@ export function createPlayer(seed: number): PlayerState {
     alive: true,
     hoursSurvived: 0,
     reputation: rng.int(8, 22),
+  };
+
+  const player: PlayerState = { ...base };
+
+  if (setup.name?.trim()) {
+    player.name = setup.name.trim();
+  }
+  if (setup.alias?.trim()) {
+    player.alias = setup.alias.trim();
+  }
+  if (typeof setup.age === 'number' && Number.isFinite(setup.age)) {
+    player.age = Math.max(18, Math.min(70, Math.round(setup.age)));
+  }
+  if (setup.origin?.trim()) {
+    player.origin = setup.origin.trim();
+  }
+  if (setup.district?.trim()) {
+    player.district = setup.district.trim();
+  }
+  if (setup.archetype?.trim()) {
+    player.archetype = setup.archetype.trim();
+  }
+  if (setup.bioNotes?.length) {
+    player.bioNotes = [...new Set(setup.bioNotes.map((note) => note.trim()).filter(Boolean))].slice(-12);
+  }
+  if (setup.traits?.length) {
+    player.traits = [...new Set(setup.traits.map((trait) => trait.trim()).filter(Boolean))].slice(0, 6);
+  }
+  if (setup.languages) {
+    player.languages = { ru: 100, ...setup.languages };
+  }
+  if (setup.country?.trim()) {
+    player.currentCountry = setup.country.trim().toUpperCase();
+  }
+  if (setup.city?.trim()) {
+    player.currentCity = setup.city.trim();
+  }
+
+  return player;
+}
+
+/** Добавляет крючок биографии, не допуская дублей. */
+export function addBioNote(state: PlayerState, note: string, limit = 12): PlayerState {
+  const text = note.trim();
+  if (!text || state.bioNotes.includes(text)) {
+    return state;
+  }
+  return { ...state, bioNotes: [...state.bioNotes, text].slice(-limit) };
+}
+
+/** Ищет NPC по id, имени или кличке (без учёта регистра). */
+export function findNpc(state: PlayerState, key: string): NpcProfile | undefined {
+  const needle = key.trim().toLowerCase();
+  if (!needle) {
+    return undefined;
+  }
+  return state.activeNpcs.find(
+    (npc) =>
+      npc.id.toLowerCase() === needle ||
+      npc.name.toLowerCase() === needle ||
+      (npc.alias ?? '').toLowerCase() === needle,
+  );
+}
+
+/**
+ * Вводит нового NPC или обновляет существующего: черты объединяются,
+ * отношение берётся из присланного профиля, заметки дополняются.
+ */
+export function upsertNpc(state: PlayerState, npc: NpcProfile, limit = 8): PlayerState {
+  const incoming: NpcProfile = {
+    ...npc,
+    id: npc.id.trim() || `npc-${state.hoursSurvived}-${Math.random().toString(36).slice(2, 7)}`,
+    name: npc.name.trim(),
+    role: npc.role.trim() || 'неизвестная фигура',
+    traits: [...new Set(npc.traits.map((trait) => trait.trim()).filter(Boolean))].slice(0, 6),
+    attitude: clamp(Math.round(npc.attitude), -100, 100),
+    metAtHour: npc.metAtHour || state.hoursSurvived,
+  };
+
+  const existing = findNpc(state, incoming.id) ?? findNpc(state, incoming.name);
+  if (!existing) {
+    return { ...state, activeNpcs: [...state.activeNpcs, incoming].slice(-limit) };
+  }
+
+  const merged: NpcProfile = {
+    ...existing,
+    name: incoming.name || existing.name,
+    alias: incoming.alias ?? existing.alias,
+    role: incoming.role || existing.role,
+    traits: [...new Set([...existing.traits, ...incoming.traits])].slice(0, 6),
+    attitude: incoming.attitude,
+    notes: [existing.notes, incoming.notes].filter(Boolean).join(' · ').slice(-400) || undefined,
+  };
+
+  return {
+    ...state,
+    activeNpcs: state.activeNpcs.map((npc) => (npc.id === existing.id ? merged : npc)),
+  };
+}
+
+/** Сдвигает отношение уже известного NPC (например, после грубого ответа). */
+export function adjustNpcAttitude(state: PlayerState, key: string, delta: number): PlayerState {
+  const npc = findNpc(state, key);
+  if (!npc || !delta) {
+    return state;
+  }
+  return upsertNpc(state, { ...npc, attitude: npc.attitude + delta });
+}
+
+/** Добавляет предмет в инвентарь, обновляя существующий по id. */
+export function addInventoryItem(state: PlayerState, item: InventoryItem, limit = 24): PlayerState {
+  const label = item.label.trim();
+  if (!label) {
+    return state;
+  }
+  const existing = state.inventory.find((entry) => entry.id === item.id);
+  if (existing) {
+    return {
+      ...state,
+      inventory: state.inventory.map((entry) => (entry.id === item.id ? { ...entry, ...item, label } : entry)),
+    };
+  }
+  return { ...state, inventory: [...state.inventory, { ...item, label }].slice(-limit) };
+}
+
+/** Убирает предмет по id или точному названию. */
+export function removeInventoryItem(state: PlayerState, key: string): PlayerState {
+  const needle = key.trim().toLowerCase();
+  return {
+    ...state,
+    inventory: state.inventory.filter(
+      (entry) => entry.id.toLowerCase() !== needle && entry.label.toLowerCase() !== needle,
+    ),
   };
 }
 

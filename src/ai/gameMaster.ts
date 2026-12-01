@@ -8,12 +8,16 @@
  * Никаких зависимостей: только fetch, localStorage и модули игры.
  */
 
-import type { GameState, Injury, LogTone, PoliceState } from '../core/types';
-import { NOIR_EVENTS } from '../data/noirEvents';
-import type { EventConditions, EventConsequences, NoirEvent } from '../data/noirEvents';
+import type { GameState, Injury, LogTone, NpcProfile, PlayerState, PoliceState } from '../core/types';
+import { formatDelta, formatMoney } from '../core/money';
+import type { EventConsequences } from '../data/noirEvents';
+import { pickChoice, pickFallbackEvent } from '../data/eventPicker';
+import { NPC_TRAITS } from '../data/npcTraits';
+import type { Account } from '../modules/economy';
 import { addDebt, earn, spend } from '../modules/economy';
-import { damagePlayer, makeInjury, tickPlayer } from '../modules/playerState';
+import { adjustNpcAttitude, damagePlayer, makeInjury, tickPlayer, upsertNpc } from '../modules/playerState';
 import { recordCrime } from '../modules/policeMemory';
+import { weatherLabel } from '../modules/weatherSystem';
 
 export type AiProvider = 'local' | 'groq' | 'openrouter' | 'gemini';
 
@@ -82,18 +86,37 @@ export interface AiInjuryDelta {
 }
 
 export interface AiDeltas {
+  /** Устаревшее поле: старые ответы модели трактуются как наличные. */
   money?: number;
+  /** Наличные в кармане. */
+  cash?: number;
+  /** Банковская карта. */
+  card?: number;
   health?: number;
   fatigue?: number;
   policeHeat?: number;
   newInjury?: AiInjuryDelta | null;
   newClue?: string | null;
+  /** Прирост языковых навыков от практики: { "en": 2 }. */
+  languageDelta?: Record<string, number>;
+}
+
+export interface AiNpcUpdate {
+  id?: string;
+  name: string;
+  alias?: string;
+  role: string;
+  traits: string[];
+  attitude: number;
+  notes?: string;
 }
 
 export interface AiTurn {
   narrative: string;
   nextSituation: string;
   deltas: AiDeltas;
+  /** Новый или обновлённый персонаж сцены; null — если сцена без NPC. */
+  npcUpdate: AiNpcUpdate | null;
 }
 
 export interface AiTurnResult {
@@ -166,41 +189,120 @@ export function aiStatusLabel(settings: AiSettings, busy = false): string {
 
 export function buildSystemPrompt(): string {
   return [
-    'Ты — нуарный игровой режиссёр текстовой RPG "PROJECT: BLACK ICE".',
-    'Сеттинг: современный холодный город, чёрный лёд, бедность, полиция, долги. Никакой сюжетной брони: последствия реальны.',
-    'Игрок вводит свободное действие. Ты оцениваешь его реалистично и жёстко, но без бессмысленной жестокости.',
-    'Правила:',
-    '1. Не убивай игрока мгновенно; здоровье не опускай ниже 1, если действие не является очевидным самоубийством.',
-    '2. Учитывай погоду, лёд, травмы, голод, тепло, долги и внимание полиции из входного JSON.',
-    '3. Изменения скромные: деньги в пределах ±300, здоровье ±25, усталость ±25, внимание полиции ±20.',
-    '4. Пиши по-русски, мрачно, коротко, без пафоса и без морализаторства.',
-    '5. Ответ — ТОЛЬКО валидный JSON без markdown и комментариев, строго такой формы:',
-    '{"narrative":"2-4 предложения о последствиях","deltas":{"money":0,"health":0,"fatigue":0,"policeHeat":0,"newInjury":null,"newClue":null},"nextSituation":"1-2 предложения о новой обстановке"}',
+    'Ты — режиссёр криминальной драмы "PROJECT: BLACK ICE": текстовой RPG в духе Mafia II.',
+    'Мир: промозглый город, чёрный лёд под фонарями, мокрый бетон, дешёвый табак, долги, чужие пальто и очень внимательные люди в форме.',
+    '',
+    'СТИЛЬ. Каждый ответ — полноценная художественная сцена, а не отчёт.',
+    '— narrative: 2–4 абзаца, всего 6–12 предложений. Абзацы разделяй символом \\n\\n.',
+    '— Пиши плоть мира: свет на льду, пар изо рта, запах мокрой шерсти и жареного лука, звук шагов, скрип тормозов, язык тела, взгляды, паузы.',
+    '— Живые диалоги: реплики NPC в «…», с их интонацией, словарком и привычками из traits/voice.',
+    '— ЗАПРЕЩЕНО писать сухие сводки: «Работа выполнена: +128$», «Вы получили 200 кредитов», «Действие успешно». Никаких таблиц, списков и канцелярита.',
+    '— Не морализируй, не объясняй мораль сцены. Показывай последствия через детали.',
+    '',
+    'ЖЁСТКОСТЬ МИРА.',
+    '1. Никакой сюжетной брони. Последствия реальны: холод, кровь, долги, чужие обиды.',
+    '2. Здоровье не опускай ниже 1, если действие не является очевидным самоубийством. Смерть возможна только при прямом риске.',
+    '3. Учитывай погоду, лёд и сцепление, травмы, голод, тепло, усталость, долги и внимание полиции из входного JSON. Лёд — внезапная угроза: игрок не видит цифр, но поскальзывается в самый неудобный момент.',
+    '4. Изменения скромные и заслуженные: наличные ±5000, карта ±5000, здоровье ±25, усталость ±25, внимание полиции ±20.',
+    '',
+    'ДЕНЬГИ: НАЛИЧНЫЕ И КАРТА.',
+    '5. cash — наличные в кармане. Их теряют при потере сознания, побеге, карманниках и уличном грабеже. Только наличными дают взятку патрулю, платят на чёрном рынке и уходят от камер.',
+    '6. card — банковская карта. Уличный грабёж её не трогает, но при высоком розыске и ордере счёт могут заблокировать, а каждая операция оставляет след. Для теневых сделок карта бесполезна.',
+    '7. Снятие и внесение наличных — только через банкомат, и только если за игроком нет хвоста. Если игрок пытается заплатить картой там, где нужны наличные, сцена должна это показать: отказ, подозрение, неудобная пауза.',
+    '8. Все суммы — в валюте региона (currencyCode из JSON: ₽, £, €, $). В тексте пиши сумму с символом, например «1 800 ₽».',
+    '',
+    'ЯЗЫКОВОЙ БАРЬЕР.',
+    '9. Если currentCountry не "RU" и навык местного языка у игрока ниже 60, реплики местных жителей пиши на языке страны: en для GB/US, de для DE, ja для JP и так далее.',
+    '10. Сразу после такой реплики в круглых скобках дай русский перевод. Чем ниже навык, тем более ломаным, неполным и рваным должен быть перевод: пропуски обозначай [...], путай слова, теряй окончания.',
+    '11. При навыке ниже 20 перевода почти нет — только обрывки и догадка по интонации. При навыке 60 и выше все говорят по-русски, максимум лёгкий акцент в описании.',
+    '',
+    'ПАМЯТЬ И ЛЮДИ.',
+    '12. activeNpcs — уже встреченные люди. Если персонаж появляется снова, используй его id (или точное имя и кличку) и обнови через npcUpdate; не создавай дубль.',
+    '13. Сохраняй черты и отношение персонажа, пока поступок игрока не даст веской причины их изменить. Не превращай всех в друзей или врагов за один ход.',
+    '14. npcUpdate: null, если в сцене нет конкретного человека. Иначе {"id":"id существующего NPC или пропусти","name":"имя","alias":"кличка или пропусти","role":"роль в городе","traits":["2-4 черты"],"attitude":-100,"notes":"короткая заметка"}.',
+    '15. traits — 2–4 коротких чёрточки характера, речи или привычки. attitude — целое от −100 (ненависть) до +100 (верность); шаг ±2…±15 за существенный поступок.',
+    '16. bioNotes игрока — крючки для сцен: подхватывай один-два уместных, не пересказывай биографию целиком.',
+    '',
+    'ФОРМАТ. Ответ — ТОЛЬКО валидный JSON без markdown и комментариев:',
+    '{"narrative":"2-4 абзаца через \\n\\n","deltas":{"cash":0,"card":0,"health":0,"fatigue":0,"policeHeat":0,"newInjury":null,"newClue":null,"languageDelta":{}},"npcUpdate":null,"nextSituation":"1-2 предложения о новой обстановке"}',
     'newInjury: null или {"label":"название травмы","severity":1|2|3,"bleedPerHour":0-3,"permanent":false}.',
     'newClue: null или короткая улика, которую полиция может связать с игроком.',
+    'nextSituation — крючок следующей сцены: где игрок, что изменилось, кто смотрит. Без вопросов к игроку.',
   ].join('\n');
 }
 
+/** Подбирает голос и напряжение черты из общего справочника NPC. */
+function traitVoice(traits: string[]): string {
+  const found: string[] = [];
+  for (const trait of traits) {
+    const needle = trait.trim().toLowerCase();
+    const match = NPC_TRAITS.find(
+      (entry) => entry.id.toLowerCase() === needle || entry.name.toLowerCase() === needle,
+    );
+    if (match) {
+      found.push(`${match.name}: ${match.voice}`);
+    }
+    if (found.length >= 3) {
+      break;
+    }
+  }
+  return found.join(' | ');
+}
+
 export function buildUserMessage(state: GameState, situation: string, action: string): string {
+  const { player } = state;
+  const currency = state.economy.currencyCode;
+  const localLanguage =
+    player.currentCountry === 'RU' ? 'ru' : (({ GB: 'en', US: 'en', DE: 'de', JP: 'ja' } as Record<string, string>)[player.currentCountry] ?? 'en');
   const snapshot = {
     hour: state.hour,
     status: state.status,
-    player: {
-      alias: state.player.alias,
-      district: state.player.district,
-      health: state.player.health,
-      stamina: state.player.stamina,
-      hunger: state.player.hunger,
-      warmth: state.player.warmth,
-      pain: state.player.pain,
-      injuries: state.player.injuries.map((injury) => injury.label),
-      conditions: state.player.conditions,
+    location: {
+      country: player.currentCountry,
+      city: player.currentCity,
+      district: player.district,
+      localLanguage,
+      localSkill: player.languages[localLanguage] ?? 0,
     },
+    identity: {
+      name: player.name,
+      alias: player.alias,
+      age: player.age,
+      origin: player.origin,
+      district: player.district,
+      archetype: player.archetype,
+      bioNotes: (player.bioNotes ?? []).slice(-6),
+      languages: player.languages,
+    },
+    condition: {
+      health: player.health,
+      stamina: player.stamina,
+      hunger: player.hunger,
+      warmth: player.warmth,
+      pain: player.pain,
+      injuries: player.injuries.map((injury) => `${injury.label} (${injury.severity})`),
+      conditions: player.conditions,
+      reputation: player.reputation,
+    },
+    npcs: (player.activeNpcs ?? []).map((npc) => ({
+      id: npc.id,
+      name: npc.name,
+      alias: npc.alias ?? null,
+      role: npc.role,
+      traits: npc.traits,
+      voice: traitVoice(npc.traits) || null,
+      attitude: npc.attitude,
+      notes: npc.notes ?? null,
+      metAtHour: npc.metAtHour,
+    })),
     economy: {
-      cash: state.economy.cash,
-      bank: state.economy.bank,
-      debt: state.economy.debt,
+      currency,
+      cash: formatMoney(state.economy.cash, currency),
+      card: formatMoney(state.economy.card, currency),
+      debt: formatMoney(state.economy.debt, currency),
+      rentPerDay: formatMoney(state.economy.rentPerDay, currency),
     },
+    inventory: (player.inventory ?? []).map((item) => item.label),
     police: {
       heat: state.police.heat,
       suspicion: state.police.suspicion,
@@ -220,9 +322,9 @@ export function buildUserMessage(state: GameState, situation: string, action: st
 
   return [
     `Состояние мира: ${JSON.stringify(snapshot)}`,
-    `Текущая ситуация: ${situation}`,
+    `Текущая ситуация: ${situation.slice(0, 400)}`,
     `Свободное действие игрока: ${action}`,
-    'Верни только JSON по схеме.',
+    'Верни только JSON по схеме. Пиши сцену, а не отчёт. Знакомого персонажа обновляй через npcUpdate по id/имени, иначе npcUpdate: null.',
   ].join('\n');
 }
 
@@ -256,7 +358,9 @@ export function parseAiTurn(raw: string): AiTurn {
     parsed.deltas && typeof parsed.deltas === 'object' ? (parsed.deltas as Record<string, unknown>) : {};
 
   const deltas: AiDeltas = {
-    money: clampNumber(rawDeltas.money, -300, 300),
+    money: clampNumber(rawDeltas.money, -5000, 5000),
+    cash: clampNumber(rawDeltas.cash, -5000, 5000),
+    card: clampNumber(rawDeltas.card, -5000, 5000),
     health: clampNumber(rawDeltas.health, -25, 25),
     fatigue: clampNumber(rawDeltas.fatigue, -25, 25),
     policeHeat: clampNumber(rawDeltas.policeHeat, -20, 20),
@@ -265,9 +369,72 @@ export function parseAiTurn(raw: string): AiTurn {
       typeof rawDeltas.newClue === 'string' && rawDeltas.newClue.trim()
         ? rawDeltas.newClue.trim().slice(0, 120)
         : null,
+    languageDelta: parseLanguageDelta(rawDeltas.languageDelta),
   };
 
-  return { narrative, nextSituation, deltas };
+  return { narrative, nextSituation, deltas, npcUpdate: parseNpcUpdate(parsed.npcUpdate) };
+}
+
+/** Прирост языковых навыков: только известные коды, только вверх, 0..5 за ход. */
+export function parseLanguageDelta(value: unknown): Record<string, number> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {};
+  }
+  const result: Record<string, number> = {};
+  for (const [rawCode, rawGain] of Object.entries(value as Record<string, unknown>)) {
+    const code = rawCode.trim().toLowerCase();
+    if (!/^[a-z]{2}$/.test(code) || typeof rawGain !== 'number' || !Number.isFinite(rawGain)) {
+      continue;
+    }
+    const gain = Math.max(0, Math.min(5, Math.round(rawGain)));
+    if (gain > 0) {
+      result[code] = gain;
+    }
+  }
+  return result;
+}
+
+/**
+ * Разбирает `npcUpdate` из ответа модели. Любой мусор превращается в `null`,
+ * а числа и списки мягко подрезаются к допустимым границам.
+ */
+export function parseNpcUpdate(value: unknown): AiNpcUpdate | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 40) : '';
+  if (!name) {
+    return null;
+  }
+
+  const traits = Array.isArray(raw.traits)
+    ? raw.traits
+        .filter((trait): trait is string => typeof trait === 'string')
+        .map((trait) => trait.trim().slice(0, 32))
+        .filter((trait, index, list) => Boolean(trait) && list.indexOf(trait) === index)
+        .slice(0, 4)
+    : [];
+
+  const attitude =
+    typeof raw.attitude === 'number' && Number.isFinite(raw.attitude)
+      ? Math.max(-100, Math.min(100, Math.round(raw.attitude)))
+      : 0;
+
+  const id = typeof raw.id === 'string' ? raw.id.trim().slice(0, 48) : '';
+  const alias = typeof raw.alias === 'string' ? raw.alias.trim().slice(0, 32) : '';
+  const role = typeof raw.role === 'string' ? raw.role.trim().slice(0, 48) : '';
+  const notes = typeof raw.notes === 'string' ? raw.notes.trim().slice(0, 200) : '';
+
+  return {
+    ...(id ? { id } : {}),
+    name,
+    ...(alias ? { alias } : {}),
+    role: role || 'неизвестная фигура',
+    traits,
+    attitude,
+    ...(notes ? { notes } : {}),
+  };
 }
 
 function clampNumber(value: unknown, min: number, max: number): number | undefined {
@@ -353,8 +520,8 @@ async function requestOpenAiCompatible(
     body: JSON.stringify({
       model: settings.model.trim(),
       messages,
-      temperature: 0.8,
-      max_tokens: 700,
+      temperature: 0.85,
+      max_tokens: 1200,
     }),
   });
 
@@ -397,7 +564,7 @@ async function requestGemini(
       body: JSON.stringify({
         systemInstruction: system ? { parts: [{ text: system }] } : undefined,
         contents: [{ role: 'user', parts: [{ text: user }] }],
-        generationConfig: { temperature: 0.8, maxOutputTokens: 700 },
+        generationConfig: { temperature: 0.85, maxOutputTokens: 1200 },
       }),
     },
   );
@@ -423,32 +590,99 @@ async function requestGemini(
 export function applyAiTurn(state: GameState, turn: AiTurn): GameState {
   const next = cloneState(state);
   const actionLabel = 'ИИ-режиссёр';
+  const currency = next.economy.currencyCode;
+  const summary: string[] = [];
 
-  applyMoney(next, turn.deltas.money ?? 0, actionLabel);
-  applyHealth(next, turn.deltas.health ?? 0);
+  const cashDelta = (turn.deltas.cash ?? 0) + (turn.deltas.cash === undefined ? turn.deltas.money ?? 0 : 0);
+  if (cashDelta) {
+    applyCash(next, cashDelta, 'cash', actionLabel);
+    summary.push(`${formatDelta(cashDelta, currency)} нал`);
+  }
+
+  const cardDelta = turn.deltas.card ?? 0;
+  if (cardDelta) {
+    applyCash(next, cardDelta, 'card', actionLabel);
+    summary.push(`${formatDelta(cardDelta, currency)} карта`);
+  }
+
+  const health = turn.deltas.health ?? 0;
+  if (health) {
+    applyHealth(next, health);
+    summary.push(health < 0 ? `здоровье −${Math.abs(Math.round(health))}` : `здоровье +${Math.round(health)}`);
+  }
 
   if (turn.deltas.fatigue) {
     next.player = {
       ...next.player,
       stamina: clamp(next.player.stamina - turn.deltas.fatigue, 0, 100),
     };
+    summary.push(
+      turn.deltas.fatigue > 0
+        ? `усталость +${Math.round(turn.deltas.fatigue)}`
+        : `силы +${Math.abs(Math.round(turn.deltas.fatigue))}`,
+    );
   }
 
   if (turn.deltas.newInjury) {
     next.player = applyInjury(next.player, turn.deltas.newInjury);
+    summary.push(`травма: ${turn.deltas.newInjury.label}`);
   }
 
-  applyHeat(next, turn.deltas.policeHeat ?? 0);
+  const heat = turn.deltas.policeHeat ?? 0;
+  if (heat) {
+    applyHeat(next, heat);
+    summary.push(heat > 0 ? '+внимание полиции' : '−внимание полиции');
+  }
 
   if (turn.deltas.newClue) {
     next.police = addClue(next.police, turn.deltas.newClue, next.hour);
+    summary.push('улика');
+  }
+
+  if (turn.deltas.languageDelta) {
+    for (const [code, gain] of Object.entries(turn.deltas.languageDelta)) {
+      const before = next.player.languages[code] ?? 0;
+      const after = clamp(before + gain, 0, 100);
+      if (after > before) {
+        next.player = {
+          ...next.player,
+          languages: { ...next.player.languages, [code]: after },
+        };
+        summary.push(`язык ${code.toUpperCase()} +${Math.round(after - before)}`);
+      }
+    }
   }
 
   pushLog(next, 'neutral', turn.narrative);
+  if (turn.npcUpdate) {
+    applyNpcUpdate(next, turn.npcUpdate);
+  }
   pushLog(next, 'system', turn.nextSituation);
+  if (summary.length) {
+    pushLog(next, 'system', `ИТОГ · ${summary.join(' · ')}`);
+  }
 
   advanceOneHour(next);
   return next;
+}
+
+function applyNpcUpdate(state: GameState, update: AiNpcUpdate): void {
+  const profile: NpcProfile = {
+    id: update.id ?? '',
+    name: update.name,
+    ...(update.alias ? { alias: update.alias } : {}),
+    role: update.role,
+    traits: update.traits,
+    attitude: update.attitude,
+    ...(update.notes ? { notes: update.notes } : {}),
+    metAtHour: state.hour,
+  };
+  state.player = upsertNpc(state.player, profile);
+  pushLog(
+    state,
+    'neutral',
+    `КОНТАКТ · ${profile.name} (${profile.role}) · отношение ${clamp(profile.attitude, -100, 100)}`,
+  );
 }
 
 export async function runFreeAction(
@@ -482,88 +716,284 @@ export async function runFreeAction(
 /* Fallback на noirEvents.ts                                           */
 /* ------------------------------------------------------------------ */
 
-export function runFallback(state: GameState, input: string): GameState {
-  const event = pickEvent(state);
-  const next = cloneState(state);
-  const action = input.trim().slice(0, 120) || 'промолчать';
+type OutcomeTone = 'good' | 'bad' | 'neutral';
 
-  if (event) {
-    const choice = event.choices[Math.floor(Math.random() * event.choices.length)];
-    if (choice) {
-      applyConsequences(next, choice.consequences);
-      pushLog(next, 'warning', `СВОБОДНЫЙ ХОД · «${action}»`);
-      pushLog(next, 'neutral', choice.outcomeText);
-      pushLog(next, 'system', `Обстановка: ${event.title}. ${event.description}`);
-      advanceOneHour(next);
-      return next;
+interface FallbackWeights {
+  cashMul: number;
+  staminaBonus: number;
+  heatBonus: number;
+}
+
+export function runFallback(state: GameState, input: string): GameState {
+  const next = cloneState(state);
+  const action = input.trim().slice(0, 160) || 'промолчать';
+  const weights = fallbackWeights(next.player);
+  const event = pickFallbackEvent(next);
+  const choice = event ? pickChoice(event) : null;
+  const currency = next.economy.currencyCode;
+  const before = {
+    cash: next.economy.cash,
+    card: next.economy.card,
+    health: next.player.health,
+    heat: next.police.heat,
+  };
+  const paragraphs: string[] = [sceneOpening(next)];
+  let tone: OutcomeTone = 'neutral';
+
+  if (event && choice) {
+    const consequences = weightedConsequences(choice.consequences, weights);
+    applyConsequences(next, consequences);
+    tone = outcomeTone(consequences);
+    paragraphs.push(`${actionLead(action)} ${choice.outcomeText.trim()}`);
+    paragraphs.push(
+      `Город отвечает по-своему. ${event.description.trim()} ${
+        event.title ? `Это называется коротко: «${event.title}».` : ''
+      }`.trim(),
+    );
+  } else {
+    next.player = {
+      ...next.player,
+      stamina: clamp(next.player.stamina - clamp(4 - weights.staminaBonus, 1, 8), 0, 100),
+    };
+    paragraphs.push(
+      `${actionLead(action)} Никто не окликает, никто не спешит на помощь. Город просто становится на пару градусов злее и ждёт, пока ты сам себе объяснишь, зачем пришёл.`,
+    );
+  }
+
+  const target = loudestNpc(next.player);
+  if (target) {
+    const voice = npcVoiceLine(target);
+    if (voice) {
+      paragraphs.push(voice);
     }
   }
 
-  pushLog(next, 'warning', `СВОБОДНЫЙ ХОД · «${action}»`);
-  pushLog(
-    next,
-    'neutral',
-    'Город не отвечает прямо. Ты делаешь шаг, и шаг стоит сил: холод забирает больше, чем отдаёт.',
-  );
-  pushLog(next, 'system', 'Обстановка: та же улица, только темнее. Решай быстрее.');
-  next.player = {
-    ...next.player,
-    stamina: clamp(next.player.stamina - 4, 0, 100),
-  };
+  const beat = touchNpc(next.player, tone);
+  next.player = beat.player;
+  if (beat.line) {
+    paragraphs.push(beat.line);
+  }
+
+  paragraphs.push(nextSituationLine(event ? event.title : null));
+
+  pushLog(next, 'neutral', paragraphs.join('\n\n'));
+
+  const summary = summarizeTurn(next, before, currency);
+  if (summary) {
+    pushLog(next, 'system', `ИТОГ · ${summary}`);
+  }
+
   advanceOneHour(next);
   return next;
 }
 
-function pickEvent(state: GameState): NoirEvent | null {
-  const matching = NOIR_EVENTS.filter((event) => matchesConditions(state, event.conditions));
-  if (!matching.length) {
-    return null;
-  }
-  const total = matching.reduce((sum, event) => sum + (event.weight ?? 1), 0);
-  let roll = Math.random() * total;
-  for (const event of matching) {
-    roll -= event.weight ?? 1;
-    if (roll <= 0) {
-      return event;
-    }
-  }
-  return matching[0] ?? null;
+/** Первый абзац: свет, холод, район. */
+function sceneOpening(state: GameState): string {
+  const hour = state.hour % 24;
+  const light =
+    hour < 5
+      ? 'Фонари горят вполсилы, будто им тоже не платят за ночь.'
+      : hour < 11
+        ? 'Утро приходит серым, без обещаний.'
+        : hour < 17
+          ? 'День висит низко и не греет.'
+          : 'Вечер стекает по стенам вместе с водой.';
+  const temp = state.weather.temperatureC;
+  return [
+    `${light} ${formatTemp(temp)}, ${weatherLabel(state.weather.kind).toLowerCase()}.`,
+    `В ${state.player.district} пахнет мокрым бетоном и остывшим железом.`,
+    `Лёд под ногами держится тонко, как чужая вежливость, и так же внезапно уходит из-под каблука.`,
+    `${state.player.origin ? `${state.player.origin}. ` : ''}Ты помнишь, зачем вышел. Это пока единственное, что здесь бесплатно.`,
+  ].join(' ');
 }
 
-function matchesConditions(state: GameState, conditions: EventConditions): boolean {
-  const { player, economy, police, weather } = state;
+function formatTemp(value: number): string {
+  const rounded = Math.abs(value).toFixed(1).replace('.', ',');
+  return `${value < 0 ? '−' : '+'}${rounded}°C`;
+}
 
-  if (conditions.minHour !== undefined && state.hour < conditions.minHour) return false;
-  if (conditions.maxHour !== undefined && state.hour > conditions.maxHour) return false;
-  if (conditions.weather && !conditions.weather.includes(weather.kind)) return false;
-  if (conditions.surface && !conditions.surface.includes(weather.surface)) return false;
-  if (conditions.minWindKph !== undefined && weather.windKph < conditions.minWindKph) return false;
-  if (conditions.minIceRisk !== undefined && weather.iceRisk < conditions.minIceRisk) return false;
-  if (conditions.minGrip !== undefined && weather.grip < conditions.minGrip) return false;
-  if (conditions.maxGrip !== undefined && weather.grip > conditions.maxGrip) return false;
-  if (conditions.minCash !== undefined && economy.cash < conditions.minCash) return false;
-  if (conditions.maxCash !== undefined && economy.cash > conditions.maxCash) return false;
-  if (conditions.minDebt !== undefined && economy.debt < conditions.minDebt) return false;
-  if (conditions.minHealth !== undefined && player.health < conditions.minHealth) return false;
-  if (conditions.maxHealth !== undefined && player.health > conditions.maxHealth) return false;
-  if (conditions.minStamina !== undefined && player.stamina < conditions.minStamina) return false;
-  if (conditions.maxStamina !== undefined && player.stamina > conditions.maxStamina) return false;
-  if (conditions.minHunger !== undefined && player.hunger < conditions.minHunger) return false;
-  if (conditions.maxWarmth !== undefined && player.warmth > conditions.maxWarmth) return false;
-  if (conditions.minHeat !== undefined && police.heat < conditions.minHeat) return false;
-  if (conditions.minSuspicion !== undefined && police.suspicion < conditions.minSuspicion) return false;
-  if (conditions.minWantedLevel !== undefined && police.wantedLevel < conditions.minWantedLevel) return false;
-  if (conditions.minRecords !== undefined && police.records.length < conditions.minRecords) return false;
-  if (conditions.minInjuries !== undefined && player.injuries.length < conditions.minInjuries) return false;
-  if (conditions.minCollectorStrikes !== undefined && economy.collectorStrikes < conditions.minCollectorStrikes) {
-    return false;
+function actionLead(action: string): string {
+  return `«${action}» — так это выглядело в твоей голове. На деле тело делает шаг раньше мысли.`;
+}
+
+function loudestNpc(player: PlayerState): NpcProfile | null {
+  let target: NpcProfile | null = null;
+  for (const npc of player.activeNpcs ?? []) {
+    if (!target || Math.abs(npc.attitude) > Math.abs(target.attitude)) {
+      target = npc;
+    }
   }
-  if (conditions.hasWarrant !== undefined && police.warrant !== conditions.hasWarrant) return false;
-  return true;
+  return target;
+}
+
+/** Реплика NPC из его черт: голос и напряжение берутся из справочника. */
+function npcVoiceLine(npc: NpcProfile): string | null {
+  for (const trait of npc.traits) {
+    const needle = trait.trim().toLowerCase();
+    const match = NPC_TRAITS.find(
+      (entry) => entry.id.toLowerCase() === needle || entry.name.toLowerCase() === needle,
+    );
+    if (match) {
+      return `${npc.name} смотрит мимо, будто разговор давно идёт без тебя: ${match.voice} Потом добавляет тише: «${match.tension}»`;
+    }
+  }
+  if (!npc.traits.length) {
+    return null;
+  }
+  return `${npc.name} (${npc.role}) коротко уточняет: «${npc.traits[0]}? Опять?» — и не ждёт ответа.`;
+}
+
+function nextSituationLine(title: string | null): string {
+  const hook = title ? `После «${title}» ` : '';
+  return `${hook}улица не опустела. Кто-то стоит у водосточной трубы и не курит, просто держит сигарету. Лёд блестит там, где ты ещё не шёл. Дальше — твой шаг.`;
+}
+
+function summarizeTurn(
+  state: GameState,
+  before: { cash: number; card: number; health: number; heat: number },
+  currency: GameState['economy']['currencyCode'],
+): string {
+  const parts: string[] = [];
+  if (state.economy.cash !== before.cash) {
+    parts.push(`${formatDelta(state.economy.cash - before.cash, currency)} нал`);
+  }
+  if (state.economy.card !== before.card) {
+    parts.push(`${formatDelta(state.economy.card - before.card, currency)} карта`);
+  }
+  if (state.player.health !== before.health) {
+    parts.push(
+      state.player.health < before.health
+        ? `здоровье −${Math.round(before.health - state.player.health)}`
+        : `здоровье +${Math.round(state.player.health - before.health)}`,
+    );
+  }
+  if (state.police.heat !== before.heat) {
+    parts.push(state.police.heat > before.heat ? '+внимание полиции' : '−внимание полиции');
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * Ключевые слова архетипа и района дают небольшие сдвиги: кто-то лучше
+ * выжимает деньги, кто-то легче терпит холод, кто-то тише для полиции.
+ * Неизвестный архетип или пустой район просто не дают модификаторов.
+ */
+function fallbackWeights(player: PlayerState): FallbackWeights {
+  const archetype = (player.archetype ?? '').toLowerCase();
+  const district = (player.district ?? '').toLowerCase();
+  let cashMul = 1;
+  let staminaBonus = 0;
+  let heatBonus = 0;
+
+  if (hasKeyword(archetype, ['громила', 'enforcer'])) {
+    staminaBonus += 4;
+    heatBonus += 1;
+  } else if (hasKeyword(archetype, ['наблюдател', 'observer'])) {
+    heatBonus -= 2;
+  } else if (hasKeyword(archetype, ['связной', 'fixer'])) {
+    cashMul += 0.15;
+  } else if (hasKeyword(archetype, ['призрак', 'ghost'])) {
+    heatBonus -= 3;
+  } else if (hasKeyword(archetype, ['врач', 'medic'])) {
+    staminaBonus += 2;
+  } else if (hasKeyword(archetype, ['оператор', 'operator'])) {
+    heatBonus -= 1;
+    cashMul += 0.05;
+  } else if (hasKeyword(archetype, ['водител', 'wheelman'])) {
+    staminaBonus += 3;
+  } else if (hasKeyword(archetype, ['должник', 'debtor'])) {
+    cashMul += 0.1;
+  }
+
+  if (hasKeyword(district, ['порт'])) {
+    cashMul += 0.1;
+    heatBonus += 1;
+  } else if (hasKeyword(district, ['северный'])) {
+    staminaBonus -= 1;
+    heatBonus -= 1;
+  } else if (hasKeyword(district, ['карский'])) {
+    cashMul += 0.05;
+    heatBonus += 1;
+  } else if (hasKeyword(district, ['вокзальный'])) {
+    cashMul += 0.1;
+    heatBonus += 1;
+  } else if (hasKeyword(district, ['промзона'])) {
+    staminaBonus += 2;
+    cashMul += 0.05;
+  } else if (hasKeyword(district, ['нижний'])) {
+    heatBonus += 1;
+    cashMul += 0.05;
+  }
+
+  return {
+    cashMul: clamp(cashMul, 0.85, 1.25),
+    staminaBonus: clamp(staminaBonus, -3, 5),
+    heatBonus: clamp(heatBonus, -3, 3),
+  };
+}
+
+function hasKeyword(value: string, keywords: readonly string[]): boolean {
+  return keywords.some((keyword) => value.includes(keyword));
+}
+
+/**
+ * Мягко пересчитывает последствия события: доход множится на «хватку» игрока,
+ * выносливость получает поправку, рост внимания полиции — районную поправку.
+ */
+function weightedConsequences(consequences: EventConsequences, weights: FallbackWeights): EventConsequences {
+  const cash = consequences.cash > 0 ? Math.round(consequences.cash * weights.cashMul) : consequences.cash;
+  const stamina = Math.round(consequences.stamina + weights.staminaBonus);
+  const heat = consequences.heat > 0 ? Math.max(0, Math.round(consequences.heat + weights.heatBonus)) : consequences.heat;
+  return { ...consequences, cash, stamina, heat };
+}
+
+function outcomeTone(consequences: EventConsequences): OutcomeTone {
+  let score = 0;
+  if (consequences.health > 0) score += 1;
+  if (consequences.health < 0) score -= 2;
+  if (consequences.cash > 0) score += 1;
+  if (consequences.cash < 0) score -= 1;
+  if (consequences.heat > 0) score -= 1;
+  if (consequences.heat < 0) score += 1;
+  if (score > 0) {
+    return 'good';
+  }
+  if (score < 0) {
+    return 'bad';
+  }
+  return 'neutral';
+}
+
+/**
+ * Если игрок уже кого-то знает, самый «громкий» контакт (по модулю отношения)
+ * становится свидетелем хода: одна строка в лог и сдвиг отношения.
+ */
+function touchNpc(player: PlayerState, tone: OutcomeTone): { player: PlayerState; line: string | null } {
+  let target: NpcProfile | null = null;
+  for (const npc of player.activeNpcs ?? []) {
+    if (!target || Math.abs(npc.attitude) > Math.abs(target.attitude)) {
+      target = npc;
+    }
+  }
+  if (!target) {
+    return { player, line: null };
+  }
+
+  const delta = tone === 'bad' ? -3 : tone === 'good' ? 2 : 0;
+  const targetId = target.id;
+  const nextPlayer = delta ? adjustNpcAttitude(player, targetId, delta) : player;
+  const updated = (nextPlayer.activeNpcs ?? []).find((npc) => npc.id === targetId) ?? target;
+  const tail =
+    delta < 0 ? 'Взгляд тяжелеет.' : delta > 0 ? 'Этот кивок запомнят.' : 'Ничего не сказано вслух.';
+
+  return {
+    player: nextPlayer,
+    line: `${updated.name} (${updated.role}) видит это. ${tail} Отношение: ${updated.attitude}.`,
+  };
 }
 
 function applyConsequences(state: GameState, consequences: EventConsequences): void {
-  applyMoney(state, consequences.cash, 'Улица');
+  applyCash(state, consequences.cash, 'cash', 'Улица');
   applyHealth(state, consequences.health);
 
   state.player = {
@@ -575,7 +1005,10 @@ function applyConsequences(state: GameState, consequences: EventConsequences): v
   };
 
   if (consequences.bank) {
-    state.economy = { ...state.economy, bank: Math.max(0, state.economy.bank + consequences.bank) };
+    state.economy = {
+      ...state.economy,
+      card: Math.max(0, Math.round((state.economy.card + consequences.bank) * 100) / 100),
+    };
   }
   if (consequences.debt) {
     state.economy = {
@@ -638,7 +1071,13 @@ function applyConsequences(state: GameState, consequences: EventConsequences): v
 function cloneState(state: GameState): GameState {
   return {
     ...state,
-    player: { ...state.player, injuries: [...state.player.injuries], conditions: [...state.player.conditions] },
+    player: {
+      ...state.player,
+      injuries: [...state.player.injuries],
+      conditions: [...state.player.conditions],
+      bioNotes: [...(state.player.bioNotes ?? [])],
+      activeNpcs: (state.player.activeNpcs ?? []).map((npc) => ({ ...npc, traits: [...npc.traits] })),
+    },
     economy: { ...state.economy, ledger: [...state.economy.ledger] },
     police: { ...state.police, records: [...state.police.records] },
     weather: { ...state.weather, forecast: [...state.weather.forecast] },
@@ -646,26 +1085,32 @@ function cloneState(state: GameState): GameState {
   };
 }
 
-function applyMoney(state: GameState, amount: number, label: string): void {
+function applyCash(state: GameState, amount: number, account: Account, label: string): void {
   if (!amount) {
     return;
   }
   if (amount > 0) {
-    state.economy = earn(state.economy, amount, label, state.hour);
+    state.economy = earn(state.economy, amount, label, state.hour, account);
     return;
   }
   const cost = Math.abs(amount);
-  const result = spend(state.economy, cost, label, state.hour);
+  const result = spend(state.economy, cost, label, state.hour, account);
   if (result.ok) {
     state.economy = result.state;
-  } else {
-    const paid = state.economy.cash;
-    const rest = Math.round((cost - paid) * 100) / 100;
-    if (paid > 0) {
-      state.economy = { ...state.economy, cash: 0 };
-    }
-    state.economy = addDebt(state.economy, rest, `${label} · не хватило`, state.hour);
+    return;
   }
+  const available = account === 'card' ? state.economy.card : state.economy.cash;
+  const rest = Math.round((cost - available) * 100) / 100;
+  if (available > 0) {
+    const drained = spend(state.economy, available, label, state.hour, account);
+    state.economy = drained.state;
+  }
+  state.economy = addDebt(
+    state.economy,
+    rest,
+    account === 'card' ? `${label} · овердрафт` : `${label} · не хватило`,
+    state.hour,
+  );
 }
 
 function applyHealth(state: GameState, delta: number): void {

@@ -1,8 +1,15 @@
 import type { ActionId, GameState, Injury, LogTone } from '../core/types';
 import { dayNumber, formatGameClock, formatGameDate } from '../core/time';
-import { debtPressure, quote } from '../modules/economy';
-import { policePressure, wantedLabel } from '../modules/policeMemory';
-import { surfaceLabel, weatherLabel } from '../modules/weatherSystem';
+import { formatMoney } from '../core/money';
+import { debtPressure } from '../modules/economy';
+import {
+  describeEvidence,
+  openEpisodes,
+  policeAttentionLabel,
+  policeStatusHint,
+  policeStatusLabel,
+} from '../modules/policeMemory';
+import { weatherLabel } from '../modules/weatherSystem';
 import { AI_PROVIDERS, aiStatusLabel, providerInfo } from '../ai/gameMaster';
 import type { AiProvider, AiSettings } from '../ai/gameMaster';
 
@@ -184,8 +191,8 @@ function renderGame(state: GameState, ai: AiUiState): string {
         </div>
         <div class="col-right">
           ${renderWeather(state)}
-          ${renderPolice(state)}
           ${renderEconomy(state)}
+          ${renderPolice(state)}
         </div>
       </main>
       <footer class="site-footer">
@@ -259,12 +266,29 @@ function renderDossier(state: GameState): string {
         <h3 class="subject-name">${esc(player.name)}</h3>
         <p class="subject-meta">${player.age} лет · ${esc(player.district)}</p>
         <p class="subject-origin">${esc(player.origin)}</p>
+        <p class="subject-archetype">АРХЕТИП · ${esc(player.archetype)}</p>
       </div>
 
       <div class="tag-row">
         ${player.traits.map((trait) => `<span class="tag">${esc(trait)}</span>`).join('')}
         <span class="tag tag-rep">РЕП. ${Math.round(player.reputation)}</span>
       </div>
+
+      ${
+        player.bioNotes.length
+          ? `
+        <div class="bio-notes">
+          <div class="section-label">
+            <span>КРЮЧКИ БИОГРАФИИ</span>
+            <span>${player.bioNotes.length.toString().padStart(2, '0')}</span>
+          </div>
+          <ul class="bio-list">
+            ${player.bioNotes.map((note) => `<li>${esc(note)}</li>`).join('')}
+          </ul>
+        </div>
+      `
+          : ''
+      }
 
       <div class="vitals">
         ${renderMeter('ЗДОРОВЬЕ', player.health, healthTone)}
@@ -352,90 +376,62 @@ function renderChronicle(state: GameState): string {
       </div>
       <div class="feed" data-feed aria-live="polite">
         ${state.log
-          .map(
-            (entry) => `
-              <article class="log-line log-${entry.tone}">
+          .map((entry) => {
+            const summary = entry.text.startsWith('ИТОГ ·');
+            return `
+              <article class="log-line log-${entry.tone}${summary ? ' log-summary' : ''}">
                 <div class="log-head">
                   <span class="log-time">${formatGameClock(state.startedAt, entry.hour)}</span>
                   <span class="log-tone">${TONE_LABELS[entry.tone]}</span>
                 </div>
-                <p class="log-text">${esc(entry.text)}</p>
+                ${renderLogText(entry.text)}
               </article>
-            `,
-          )
+            `;
+          })
           .join('')}
       </div>
     </section>
   `;
 }
 
+/** Многоабзацный литературный текст: абзацы, реплики в «…» и сводка хода. */
+function renderLogText(text: string): string {
+  const paragraphs = text
+    .split(/\n{2,}/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  return paragraphs
+    .map((paragraph) => {
+      if (paragraph.startsWith('ИТОГ ·')) {
+        return `<p class="log-summary-line">${esc(paragraph)}</p>`;
+      }
+      const withQuotes = esc(paragraph).replace(
+        /«[^»]{1,240}»/g,
+        (match) => `<span class="log-speech">${match}</span>`,
+      );
+      return `<p class="log-text">${withQuotes}</p>`;
+    })
+    .join('');
+}
+
 function renderActions(state: GameState, ai: AiUiState): string {
   const active = state.status === 'active';
-  const foodPrice = quote(12, { weather: state.weather, heat: state.police.heat });
-  const canEat = state.economy.cash >= foodPrice;
-  const canHide = state.economy.cash >= 15;
-  const canPay = state.economy.debt > 0 && state.economy.cash >= 5;
-  const payAmount = Math.min(state.economy.cash, state.economy.debt);
   const mode = ai.settings.provider === 'local' ? 'local' : ai.settings.apiKey ? 'online' : 'fallback';
 
   return `
     <section class="panel actions-panel">
       <div class="panel-head">
         <div>
-          <p class="panel-kicker">РЕШЕНИЯ / ПОСЛЕДСТВИЯ</p>
-          <h2 class="panel-title">ДЕЙСТВИЯ</h2>
+          <p class="panel-kicker">СВОБОДНЫЙ ВВОД / ПОСЛЕДСТВИЯ</p>
+          <h2 class="panel-title">ТЕРМИНАЛ</h2>
         </div>
         <span class="panel-index">02</span>
       </div>
 
-      <div class="actions-grid">
-        ${actionButton({
-          action: 'wait',
-          title: 'ПЕРЕЖДАТЬ ЧАС',
-          meta: '1 ч · 0$',
-          hint: 'Тишина, голод, патрули. Время тоже стоит денег.',
-          enabled: active,
-        })}
-        ${actionButton({
-          action: 'work',
-          title: 'СМЕНА В ДОКАХ',
-          meta: '4 ч · +42–60$',
-          hint: 'Законно и тяжело. Лёд не спрашивает про стаж.',
-          enabled: active && state.player.stamina >= 22,
-        })}
-        ${actionButton({
-          action: 'gig',
-          title: 'СКОЛЬЗКАЯ РАБОТА',
-          meta: '3 ч · +95–160$',
-          hint: 'Деньги быстрые. Память полиции — долгая.',
-          enabled: active && state.player.stamina >= 30,
-          danger: true,
-        })}
-        ${actionButton({
-          action: 'lay-low',
-          title: 'ЛЕЧЬ НА ДНО',
-          meta: '6 ч · −15$',
-          hint: 'Снизить тепло. Не показываться. Дышать.',
-          enabled: active && canHide,
-        })}
-        ${actionButton({
-          action: 'eat',
-          title: 'ПОЕСТЬ',
-          meta: `1 ч · −${formatMoney(foodPrice)}`,
-          hint: 'Голод не лечится волей. Только едой.',
-          enabled: active && canEat,
-        })}
-        ${actionButton({
-          action: 'pay-debt',
-          title: 'ПОГАСИТЬ ДОЛГ',
-          meta: `${formatMoney(payAmount)} → долг`,
-          hint: 'Всё, что есть. Проценты всё равно не спят.',
-          enabled: active && canPay,
-        })}
-      </div>
-
-      <p class="actions-footnote">
-        Автосохранение после каждого действия. Отмены нет.
+      <p class="gm-brief">
+        Сюжет ведёт режиссёр: опиши любое действие словами. Погода, травмы, долги
+        и память полиции решают, чем это обернётся.
       </p>
 
       <form class="gm-input" data-gm-form autocomplete="off">
@@ -459,32 +455,63 @@ function renderActions(state: GameState, ai: AiUiState): string {
         </span>
         <span class="gm-hint">Свободный ввод · гибридный ИИ-режиссёр</span>
       </div>
+
+      ${renderContacts(state)}
+
+      <div class="gm-footer-row">
+        <p class="actions-footnote">Автосохранение после каждого хода. Отмены нет.</p>
+        <button class="gm-new" type="button" data-action="new" ${active ? '' : 'disabled'}>
+          НОВОЕ ДОСЬЕ
+        </button>
+      </div>
     </section>
   `;
 }
 
-function actionButton(options: {
-  action: ActionId;
-  title: string;
-  meta: string;
-  hint: string;
-  enabled: boolean;
-  danger?: boolean;
-}): string {
+function renderContacts(state: GameState): string {
+  const npcs = state.player.activeNpcs;
+
   return `
-    <button
-      class="action${options.danger ? ' action-danger' : ''}"
-      type="button"
-      data-action="${options.action}"
-      ${options.enabled ? '' : 'disabled'}
-    >
-      <span class="action-top">
-        <span class="action-title">${options.title}</span>
-        <span class="action-meta">${options.meta}</span>
-      </span>
-      <span class="action-hint">${options.hint}</span>
-    </button>
+    <div class="gm-contacts">
+      <div class="section-label">
+        <span>КОНТАКТЫ</span>
+        <span>${npcs.length.toString().padStart(2, '0')}</span>
+      </div>
+      ${
+        npcs.length
+          ? npcs
+              .map(
+                (npc) => `
+            <div class="gm-contact">
+              <span class="gm-contact-name">${esc(npc.alias ? `${npc.name} «${npc.alias}»` : npc.name)}</span>
+              <span class="gm-contact-role">${esc(npc.role)}</span>
+              <span class="gm-contact-att" data-tone="${attitudeTone(npc.attitude)}">
+                ${attitudeLabel(npc.attitude)} ${npc.attitude > 0 ? '+' : ''}${Math.round(npc.attitude)}
+              </span>
+            </div>
+          `,
+              )
+              .join('')
+          : '<p class="gm-contacts-empty">Пока никого. Город представит сам.</p>'
+      }
+    </div>
   `;
+}
+
+function attitudeTone(value: number): 'ally' | 'warm' | 'neutral' | 'wary' | 'enemy' {
+  if (value >= 60) return 'ally';
+  if (value >= 20) return 'warm';
+  if (value > -20) return 'neutral';
+  if (value > -60) return 'wary';
+  return 'enemy';
+}
+
+function attitudeLabel(value: number): string {
+  if (value >= 60) return 'СОЮЗНИК';
+  if (value >= 20) return 'ДРУЖЕСТВЕННЫЙ';
+  if (value > -20) return 'НЕЙТРАЛЬНЫЙ';
+  if (value > -60) return 'НАСТОРОЖЕННЫЙ';
+  return 'ВРАГ';
 }
 
 function renderAiModal(settings: AiSettings): string {
@@ -548,107 +575,69 @@ function renderAiModal(settings: AiSettings): string {
 
 function renderWeather(state: GameState): string {
   const weather = state.weather;
-  const iceTone = weather.iceRisk >= 0.6 ? 'blood' : weather.iceRisk >= 0.3 ? 'rust' : 'ice';
-  const gripTone = weather.grip <= 0.4 ? 'blood' : weather.grip <= 0.7 ? 'rust' : 'ice';
-  const surfaceTone =
-    weather.surface === 'black-ice' || weather.surface === 'icy'
-      ? 'blood'
-      : weather.surface === 'wet' || weather.surface === 'damp'
-        ? 'rust'
-        : 'ice';
 
   return `
-    <section class="panel weather">
+    <section class="panel weather weather-compact">
       <div class="panel-head">
         <div>
-          <p class="panel-kicker">СРЕДА / АСФАЛЬТ</p>
+          <p class="panel-kicker">СРЕДА / СВОДКА</p>
           <h2 class="panel-title">ПОГОДА</h2>
         </div>
         <span class="panel-index">03</span>
       </div>
 
-      <div class="weather-main">
-        <div>
-          <p class="weather-temp">${formatTemp(weather.temperatureC)}</p>
-          <p class="weather-kind">${weatherLabel(weather.kind)}</p>
-        </div>
-        <span class="surface-badge tone-badge-${surfaceTone}">${surfaceLabel(weather.surface)}</span>
-      </div>
-
-      ${
-        weather.surface === 'black-ice' || weather.surface === 'icy'
-          ? `<div class="hazard-strip">${weather.surface === 'black-ice' ? 'ЧЁРНЫЙ ЛЁД' : 'ГОЛОЛЁД'} · СЦЕПЛЕНИЕ ${Math.round(weather.grip * 100)}%</div>`
-          : ''
-      }
-
-      <div class="weather-meters">
-        ${renderMeter('РИСК ЛЬДА', weather.iceRisk * 100, iceTone)}
-        ${renderMeter('СЦЕПЛЕНИЕ', weather.grip * 100, gripTone)}
-      </div>
-
-      <div class="weather-facts">
-        <div><span>ВЕТЕР</span><strong>${weather.windKph.toFixed(1)} км/ч</strong></div>
-        <div><span>ВЛАЖНОСТЬ</span><strong>${Math.round(weather.humidity * 100)}%</strong></div>
-        <div><span>ОСАДКИ</span><strong>${weather.precipitationMm.toFixed(2)} мм</strong></div>
-        <div><span>АСФАЛЬТ</span><strong>${Math.round(weather.wetness * 100)}% влаги</strong></div>
-      </div>
-
-      <div class="section-label">
-        <span>ПРОГНОЗ / 6 Ч</span>
-        <span>${riskWord(weather.iceRisk)}</span>
-      </div>
-      <div class="forecast">
-        ${weather.forecast
-          .map(
-            (entry) => `
-              <div class="forecast-row">
-                <span class="forecast-time">${formatGameClock(state.startedAt, state.hour + entry.inHours)}</span>
-                <span class="forecast-kind">${weatherLabel(entry.kind)}</span>
-                <span class="forecast-temp">${formatTemp(entry.temperatureC)}</span>
-                <span class="forecast-ice ${entry.iceRisk >= 0.6 ? 'is-critical' : entry.iceRisk >= 0.3 ? 'is-high' : ''}">${Math.round(entry.iceRisk * 100)}%</span>
-              </div>
-            `,
-          )
-          .join('')}
+      <div class="weather-brief">
+        <span class="weather-brief-day">ДЕНЬ ${dayNumber(state.hour)}</span>
+        <span class="weather-brief-time">${formatGameClock(state.startedAt, state.hour)}</span>
+        <span class="weather-brief-state">${formatTemp(weather.temperatureC)} • ${weatherLabel(weather.kind)}</span>
       </div>
     </section>
   `;
 }
 
 function renderPolice(state: GameState): string {
-  const pressure = policePressure(state.police);
-  const heatTone = pressure >= 0.7 ? 'blood' : pressure >= 0.4 ? 'rust' : 'ice';
-  const recent = state.police.records.slice(0, 3);
+  const police = state.police;
+  const status = policeStatusLabel(police);
+  const hint = policeStatusHint(police);
+  const attention = policeAttentionLabel(police);
+  const heatTone = police.heat >= 60 ? 'blood' : police.heat >= 35 ? 'rust' : 'ice';
+  const episodes = openEpisodes(police).slice(0, 4);
 
   return `
     <section class="panel police">
       <div class="panel-head">
         <div>
-          <p class="panel-kicker">${esc(state.police.precinct)} / АРХИВ</p>
+          <p class="panel-kicker">${esc(police.precinct)} / АРХИВ</p>
           <h2 class="panel-title">ПОЛИЦИЯ</h2>
         </div>
         <span class="panel-index">04</span>
       </div>
 
       <div class="police-main">
-        <div>
-          <p class="police-wanted tone-text-${heatTone}">${wantedLabel(state.police)}</p>
-          <p class="police-sub">УРОВЕНЬ ${state.police.wantedLevel} / 4</p>
-        </div>
-        ${state.police.warrant ? `<span class="warrant-stamp">ОРДЕР</span>` : `<span class="no-warrant">БЕЗ ОРДЕРА</span>`}
+        <p class="police-wanted tone-text-${heatTone}">${status}</p>
+        ${police.warrant ? `<span class="warrant-stamp">ОРДЕР</span>` : `<span class="no-warrant">БЕЗ ОРДЕРА</span>`}
       </div>
 
-      ${renderMeter('ТЕПЛО', state.police.heat, heatTone)}
-      ${renderMeter('ПОДОЗРЕНИЕ', state.police.suspicion, state.police.suspicion >= 60 ? 'rust' : 'ice')}
+      <p class="police-hint">${hint}</p>
+
+      <div class="police-attention">
+        <div class="police-attention-head">
+          <span>ВНИМАНИЕ ПОЛИЦИИ</span>
+          <strong class="tone-text-${heatTone}">${attention}</strong>
+        </div>
+        <div class="meter" role="meter" aria-label="Внимание полиции" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(police.heat)}">
+          <span class="meter-fill tone-${heatTone}" style="width:${Math.round(police.heat)}%"></span>
+        </div>
+      </div>
 
       <div class="section-label">
-        <span>СВЕЖИЕ ДЕЛА</span>
-        <span>${state.police.records.length.toString().padStart(2, '0')}</span>
+        <span>УЛИКИ И ЭПИЗОДЫ</span>
+        <span>${police.records.length.toString().padStart(2, '0')}</span>
       </div>
       <div class="records">
         ${
-          recent.length
-            ? recent
+          episodes.length
+            ? episodes
                 .map(
                   (record) => `
                     <div class="record">
@@ -656,51 +645,84 @@ function renderPolice(state: GameState): string {
                         <span class="record-label">${esc(record.label)}</span>
                         <span class="record-hour">${formatGameClock(state.startedAt, record.hour)}</span>
                       </div>
-                      <div class="record-meta">
-                        <span>ТЯЖЕСТЬ ${Math.round(record.severity)}</span>
-                        <span>${record.witnesses ? 'СВИДЕТЕЛИ' : 'БЕЗ СВИДЕТЕЛЕЙ'}</span>
-                        <span>${record.evidence ? 'УЛИКИ' : 'БЕЗ УЛИК'}</span>
-                      </div>
+                      <p class="record-meta">${esc(describeEvidence(record))}</p>
                     </div>
                   `,
                 )
                 .join('')
-            : `<p class="empty-line">Дел нет. Это не значит, что тебя не помнят.</p>`
+            : `<p class="empty-line">Ничего не числится. Это не значит, что тебя не помнят.</p>`
         }
       </div>
 
-      <p class="police-note">Записи не исчезают. Тепло спадает медленно. Ордер — почти никогда.</p>
+      <p class="police-note">Записи не исчезают. Внимание спадает медленно. Ордер — почти никогда.</p>
     </section>
   `;
 }
 
+const INVENTORY_KIND_LABEL: Record<string, string> = {
+  document: 'ДОК',
+  device: 'ТЕХ',
+  weapon: 'ОРУЖ',
+  clothing: 'ОДЕЖ',
+  vehicle: 'ТРАНС',
+  property: 'ИМУЩ',
+  evidence: 'УЛИКА',
+  misc: 'ПРОЧ',
+};
+
 function renderEconomy(state: GameState): string {
   const economy = state.economy;
+  const code = economy.currencyCode;
   const pressure = debtPressure(economy);
   const tone = pressure >= 0.75 ? 'blood' : pressure >= 0.4 ? 'rust' : 'ice';
-  const ledger = economy.ledger.slice(-5).reverse();
+  const ledger = economy.ledger.slice(-4).reverse();
+  const inventory = state.player.inventory ?? [];
 
   return `
     <section class="panel economy">
       <div class="panel-head">
         <div>
-          <p class="panel-kicker">КАССА / ОБЯЗАТЕЛЬСТВА</p>
-          <h2 class="panel-title">ЭКОНОМИКА</h2>
+          <p class="panel-kicker">ИМУЩЕСТВО / КОШЕЛЁК</p>
+          <h2 class="panel-title">ИМУЩЕСТВО И КОШЕЛЁК</h2>
         </div>
         <span class="panel-index">05</span>
       </div>
 
-      <div class="cash-block">
-        <span class="cash-label">НАЛИЧНЫЕ</span>
-        <strong class="cash-value">${formatMoney(economy.cash)}</strong>
+      <div class="wallet">
+        <div class="wallet-main">
+          <span class="wallet-label">НАЛИЧНЫЕ</span>
+          <strong class="wallet-cash">${formatMoney(economy.cash, code)}</strong>
+          <span class="wallet-note">только нал — взятки, чёрный рынок, без следа</span>
+        </div>
+        <div class="wallet-side">
+          <div><span>КАРТА</span><strong>${formatMoney(economy.card, code)}</strong></div>
+          <div><span>ДОЛГ</span><strong class="tone-text-${tone}">${formatMoney(economy.debt, code)}</strong></div>
+          <div><span>АРЕНДА / ДЕНЬ</span><strong>${formatMoney(economy.rentPerDay, code)}</strong></div>
+          <div><span>ВАЛЮТА</span><strong>${code}</strong></div>
+        </div>
       </div>
 
-      <div class="economy-facts">
-        <div><span>ДОЛГ</span><strong class="tone-text-${tone}">${formatMoney(economy.debt)}</strong></div>
-        <div><span>АРЕНДА</span><strong>${formatMoney(economy.rentPerDay)}/день</strong></div>
-        <div><span>ПРОЦЕНТ</span><strong>${(economy.dailyInterestRate * 100).toFixed(1)}%/день</strong></div>
-        <div><span>УДАРЫ</span><strong>${economy.collectorStrikes}</strong></div>
+      <div class="section-label">
+        <span>ИМУЩЕСТВО</span>
+        <span>${inventory.length.toString().padStart(2, '0')}</span>
       </div>
+      <ul class="inventory">
+        ${
+          inventory.length
+            ? inventory
+                .map(
+                  (item) => `
+                    <li class="inventory-item">
+                      <span class="inventory-kind">${esc(INVENTORY_KIND_LABEL[item.kind] ?? 'ПРОЧ')}</span>
+                      <span class="inventory-label">${esc(item.label)}</span>
+                      ${item.note ? `<span class="inventory-note">${esc(item.note)}</span>` : ''}
+                    </li>
+                  `,
+                )
+                .join('')
+            : `<li class="empty-line">Пусто. Даже карманы не врут.</li>`
+        }
+      </ul>
 
       ${renderMeter('ДОЛГОВОЕ ДАВЛЕНИЕ', pressure * 100, tone)}
 
@@ -717,13 +739,13 @@ function renderEconomy(state: GameState): string {
                   <span class="ledger-label">${esc(entry.label)}</span>
                   <span class="ledger-meta">${formatGameClock(state.startedAt, entry.hour)} · ${entry.kind.toUpperCase()}</span>
                 </div>
-                <span class="ledger-amount ${entry.amount >= 0 ? 'is-plus' : 'is-minus'}">${entry.amount >= 0 ? '+' : '−'}${formatMoney(Math.abs(entry.amount))}</span>
+                <span class="ledger-amount ${entry.amount >= 0 ? 'is-plus' : 'is-minus'}">${entry.amount >= 0 ? '+' : '−'}${formatMoney(Math.abs(entry.amount), entry.currency ?? code)}</span>
               </div>
             `,
           )
           .join('')}
       </div>
-      <p class="economy-note">Долг капитализируется каждый день. Аренда не прощается.</p>
+      <p class="economy-note">Долг капитализируется каждый день. Аренда не прощается. Карта светится при розыске.</p>
     </section>
   `;
 }
@@ -745,8 +767,8 @@ function renderEnding(state: GameState): string {
         <div class="ending-stats">
           <div><span>ДНЕЙ В ГОРОДЕ</span><strong>${dayNumber(state.hour)}</strong></div>
           <div><span>ЧАСОВ</span><strong>${state.hour}</strong></div>
-          <div><span>НАЛИЧНЫЕ</span><strong>${formatMoney(state.economy.cash)}</strong></div>
-          <div><span>ДОЛГ</span><strong>${formatMoney(state.economy.debt)}</strong></div>
+          <div><span>НАЛИЧНЫЕ</span><strong>${formatMoney(state.economy.cash, state.economy.currencyCode)}</strong></div>
+          <div><span>ДОЛГ</span><strong>${formatMoney(state.economy.debt, state.economy.currencyCode)}</strong></div>
           <div><span>ДЕЛА</span><strong>${state.police.records.length}</strong></div>
           <div><span>ТРАВМЫ</span><strong>${state.player.injuries.length}</strong></div>
         </div>
@@ -787,25 +809,6 @@ function mugshotSvg(): string {
 function formatTemp(value: number): string {
   const rounded = value.toFixed(1).replace('.', ',');
   return `${value > 0 ? '+' : ''}${rounded}°C`;
-}
-
-function formatMoney(value: number): string {
-  const normalized = Math.round(Math.abs(value) * 100) / 100;
-  const text = Number.isInteger(normalized) ? normalized.toString() : normalized.toFixed(2);
-  return `${value < 0 ? '−' : ''}${text}$`;
-}
-
-function riskWord(iceRisk: number): string {
-  if (iceRisk >= 0.6) {
-    return 'КРИТИЧНО';
-  }
-  if (iceRisk >= 0.3) {
-    return 'ВЫСОКО';
-  }
-  if (iceRisk >= 0.1) {
-    return 'СРЕДНЕ';
-  }
-  return 'НИЗКО';
 }
 
 function esc(value: string): string {
