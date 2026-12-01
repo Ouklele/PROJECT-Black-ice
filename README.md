@@ -1,2 +1,22 @@
-# PROJECT-Black-ice
-No plot armor, ruthless economy, persistent police memory, and dynamic weather.  Black ice looks like clean asphalt until you lose grip. A ruthless, text-based life &amp; street RPG with zero plot armor and real consequences. • No plot armor. Just cold math, wet asphalt, and consequences. Cross-platform PWA engine for a hardcore modern noir text RPG.
+# PROJECT: Black ice
+
+> *Black ice looks like clean asphalt until you lose grip.*
+
+**PROJECT: Black ice** — хардкорная нелинейная текстовая *life & street RPG* в сеттинге современного нуара на кроссплатформенном PWA-движке (`TypeScript + Vite + CSS`).
+
+Никакой сюжетной брони и заготовленных «правильных» кнопок: вы сами вписываете действия персонажа с клавиатуры, а гибридный ИИ-режиссёр просчитывает последствия, опираясь на холодную математику экономики, состояние улиц и память полиции.
+
+## Ключевые особенности
+
+* **Свободный ввод и гибридный AI Game Master:** Поддержка локальной **Ollama** и облачных API (**Groq**, **OpenRouter**, **Gemini**), а также автономный оффлайн-движок (fallback), если сети нет.
+* **Отсутствие сюжетной брони:** Перманентная смерть (*permadeath* со стиранием сохранения) и постоянные травмы, влияющие на дальнейший забег.
+* **Долгая память полиции:** Копы не забывают ваши прошлые дела, улики и уровень розыска.
+* **Динамическая погода и чёрный лёд:** Дождь, гололёд и температура напрямую меняют риски на улицах и поведение города.
+* **Процедурный звук (Web Audio API):** Генерируемый в реальном времени эмбиент погоды и звуковые эффекты без внешних аудиофайлов.
+
+## Быстрый старт
+
+```bash
+npm install
+npm run dev
+```
