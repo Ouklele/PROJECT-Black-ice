@@ -3,6 +3,8 @@ import { dayNumber, formatGameClock, formatGameDate } from '../core/time';
 import { debtPressure, quote } from '../modules/economy';
 import { policePressure, wantedLabel } from '../modules/policeMemory';
 import { surfaceLabel, weatherLabel } from '../modules/weatherSystem';
+import { AI_PROVIDERS, aiStatusLabel, providerInfo } from '../ai/gameMaster';
+import type { AiProvider, AiSettings } from '../ai/gameMaster';
 
 const ACTIONS = new Set<ActionId>(['wait', 'work', 'gig', 'lay-low', 'eat', 'pay-debt', 'new']);
 
@@ -14,8 +16,17 @@ const TONE_LABELS: Record<LogTone, string> = {
   system: 'СИСТЕМА',
 };
 
+export interface AiUiState {
+  settings: AiSettings;
+  busy: boolean;
+}
+
 export interface UIOptions {
   onAction: (action: ActionId) => void;
+  ai: AiUiState;
+  onFreeAction?: (text: string) => void;
+  onSaveAiSettings?: (settings: AiSettings) => void;
+  onTestAi?: (settings: AiSettings) => Promise<string>;
 }
 
 export interface UIHandle {
@@ -43,9 +54,96 @@ export function mountUI(root: HTMLElement, options: UIOptions): UIHandle {
     options.onAction(action);
   });
 
+  root.addEventListener('submit', (event) => {
+    const form = event.target as HTMLFormElement;
+    if (!form.matches('[data-gm-form]')) {
+      return;
+    }
+    event.preventDefault();
+    const field = form.querySelector<HTMLInputElement>('[name="command"]');
+    const text = field?.value.trim() ?? '';
+    if (!text || options.ai.busy) {
+      return;
+    }
+    options.onFreeAction?.(text);
+    if (field) {
+      field.value = '';
+    }
+  });
+
+  root.addEventListener('click', (event) => {
+    const target = event.target as HTMLElement;
+
+    if (target.closest('[data-ai-open]')) {
+      const modal = root.querySelector<HTMLElement>('[data-ai-modal]');
+      if (modal) {
+        modal.hidden = false;
+        modal.querySelector<HTMLSelectElement>('[name="ai-provider"]')?.focus();
+      }
+      return;
+    }
+
+    if (target.closest('[data-ai-close]')) {
+      const modal = root.querySelector<HTMLElement>('[data-ai-modal]');
+      if (modal) {
+        modal.hidden = true;
+      }
+      return;
+    }
+
+    if (target.closest('[data-ai-save]')) {
+      const settings = readAiForm(root, options.ai.settings);
+      options.onSaveAiSettings?.(settings);
+      const modal = root.querySelector<HTMLElement>('[data-ai-modal]');
+      if (modal) {
+        modal.hidden = true;
+      }
+      return;
+    }
+
+    if (target.closest('[data-ai-test]')) {
+      const settings = readAiForm(root, options.ai.settings);
+      const output = root.querySelector<HTMLElement>('[data-ai-test-result]');
+      if (output) {
+        output.textContent = 'ПРОВЕРКА СВЯЗИ…';
+        output.dataset.tone = 'pending';
+      }
+      options
+        .onTestAi?.(settings)
+        .then((message) => {
+          if (output) {
+            output.textContent = message;
+            output.dataset.tone = 'ok';
+          }
+        })
+        .catch((error: unknown) => {
+          if (output) {
+            output.textContent = `ОШИБКА · ${error instanceof Error ? error.message : String(error)}`;
+            output.dataset.tone = 'bad';
+          }
+        });
+    }
+  });
+
+  root.addEventListener('change', (event) => {
+    const select = event.target as HTMLSelectElement;
+    if (!select.matches('[name="ai-provider"]')) {
+      return;
+    }
+    const info = providerInfo(select.value as AiProvider);
+    const base = root.querySelector<HTMLInputElement>('[name="ai-base"]');
+    const model = root.querySelector<HTMLInputElement>('[name="ai-model"]');
+    if (base) {
+      base.value = info.baseUrl;
+    }
+    if (model) {
+      model.value = info.model;
+    }
+  });
+
   return {
     render(state: GameState) {
-      root.innerHTML = renderGame(state);
+      root.innerHTML = renderGame(state, options.ai);
       requestAnimationFrame(() => {
         const feed = root.querySelector<HTMLElement>('[data-feed]');
         if (feed) {
@@ -56,7 +154,23 @@ export function mountUI(root: HTMLElement, options: UIOptions): UIHandle {
   };
 }
 
-function renderGame(state: GameState): string {
+function readAiForm(root: HTMLElement, previous: AiSettings): AiSettings {
+  const providerSelect = root.querySelector<HTMLSelectElement>('[name="ai-provider"]');
+  const provider = (providerSelect?.value ?? previous.provider) as AiProvider;
+  const info = providerInfo(provider);
+  const key = root.querySelector<HTMLInputElement>('[name="ai-key"]')?.value.trim() ?? '';
+  const base = root.querySelector<HTMLInputElement>('[name="ai-base"]')?.value.trim() ?? '';
+  const model = root.querySelector<HTMLInputElement>('[name="ai-model"]')?.value.trim() ?? '';
+
+  return {
+    provider,
+    apiKey: key,
+    baseUrl: base || info.baseUrl,
+    model: model || info.model,
+  };
+}
+
+function renderGame(state: GameState, ai: AiUiState): string {
   const active = state.status === 'active';
   return `
     <div class="app-shell" data-status="${state.status}">
@@ -66,7 +180,7 @@ function renderGame(state: GameState): string {
         <div class="col-left">${renderDossier(state)}</div>
         <div class="col-center">
           ${renderChronicle(state)}
-          ${renderActions(state)}
+          ${renderActions(state, ai)}
         </div>
         <div class="col-right">
           ${renderWeather(state)}
@@ -80,6 +194,7 @@ function renderGame(state: GameState): string {
         <span class="no-armor">NO PLOT ARMOR</span>
       </footer>
       ${active ? '' : renderEnding(state)}
+      ${renderAiModal(ai.settings)}
     </div>
   `;
 }
@@ -102,6 +217,9 @@ function renderTopbar(state: GameState): string {
         <span class="case-tag-label">ДЕЛО</span>
         <span class="case-tag-id">${esc(state.caseId)}</span>
         <span class="status-chip status-${state.status}">${statusLabel}</span>
+        <button class="ai-settings-open" type="button" data-ai-open title="Настройки ИИ-режиссёра">
+          НАСТРОЙКИ ИИ
+        </button>
       </div>
       <div class="topbar-time">
         <span class="topbar-date">${formatGameDate(state.startedAt, state.hour)}</span>
@@ -251,13 +369,14 @@ function renderChronicle(state: GameState): string {
   `;
 }
 
-function renderActions(state: GameState): string {
+function renderActions(state: GameState, ai: AiUiState): string {
   const active = state.status === 'active';
   const foodPrice = quote(12, { weather: state.weather, heat: state.police.heat });
   const canEat = state.economy.cash >= foodPrice;
   const canHide = state.economy.cash >= 15;
   const canPay = state.economy.debt > 0 && state.economy.cash >= 5;
   const payAmount = Math.min(state.economy.cash, state.economy.debt);
+  const mode = ai.settings.provider === 'local' ? 'local' : ai.settings.apiKey ? 'online' : 'fallback';
 
   return `
     <section class="panel actions-panel">
@@ -318,6 +437,28 @@ function renderActions(state: GameState): string {
       <p class="actions-footnote">
         Автосохранение после каждого действия. Отмены нет.
       </p>
+
+      <form class="gm-input" data-gm-form autocomplete="off">
+        <span class="gm-prompt" aria-hidden="true">&gt;</span>
+        <input
+          class="gm-field"
+          name="command"
+          type="text"
+          maxlength="400"
+          placeholder="Введите свое действие..."
+          aria-label="Свободное действие"
+          ${active && !ai.busy ? '' : 'disabled'}
+        />
+        <button class="gm-submit" type="submit" ${active && !ai.busy ? '' : 'disabled'}>
+          ${ai.busy ? 'ДУМАЕТ…' : 'ВЫПОЛНИТЬ [Enter]'}
+        </button>
+      </form>
+      <div class="gm-status-row">
+        <span class="gm-status" data-mode="${mode}" data-busy="${ai.busy ? 'true' : 'false'}">
+          ${aiStatusLabel(ai.settings, ai.busy)}
+        </span>
+        <span class="gm-hint">Свободный ввод · гибридный ИИ-режиссёр</span>
+      </div>
     </section>
   `;
 }
@@ -343,6 +484,65 @@ function actionButton(options: {
       </span>
       <span class="action-hint">${options.hint}</span>
     </button>
+  `;
+}
+
+function renderAiModal(settings: AiSettings): string {
+  const info = providerInfo(settings.provider);
+  const options = AI_PROVIDERS.map(
+    (provider) =>
+      `<option value="${provider.id}" ${provider.id === settings.provider ? 'selected' : ''}>${provider.label}</option>`,
+  ).join('');
+
+  return `
+    <div class="ai-modal" data-ai-modal hidden>
+      <div class="ai-modal-card" role="dialog" aria-modal="true" aria-label="Настройки ИИ">
+        <div class="ai-modal-head">
+          <div>
+            <p class="panel-kicker">ГИБРИДНЫЙ РЕЖИССЁР</p>
+            <h2 class="panel-title">НАСТРОЙКИ ИИ</h2>
+          </div>
+          <button class="ai-modal-close" type="button" data-ai-close aria-label="Закрыть">✕</button>
+        </div>
+
+        <label class="ai-row">
+          <span class="ai-label">ПРОВАЙДЕР</span>
+          <select class="ai-field" name="ai-provider">${options}</select>
+        </label>
+
+        <label class="ai-row">
+          <span class="ai-label">API-КЛЮЧ</span>
+          <input
+            class="ai-field"
+            name="ai-key"
+            type="password"
+            placeholder="${info.needsKey ? 'ключ провайдера' : 'для локального сервера не нужен'}"
+            value="${esc(settings.apiKey)}"
+            autocomplete="off"
+          />
+        </label>
+
+        <label class="ai-row">
+          <span class="ai-label">АДРЕС / BASE URL</span>
+          <input class="ai-field" name="ai-base" type="text" value="${esc(settings.baseUrl)}" />
+        </label>
+
+        <label class="ai-row">
+          <span class="ai-label">МОДЕЛЬ</span>
+          <input class="ai-field" name="ai-model" type="text" value="${esc(settings.model)}" />
+        </label>
+
+        <p class="ai-hint">${esc(info.hint)}</p>
+        <p class="ai-test-result" data-ai-test-result data-tone="idle">
+          Ключи хранятся только в localStorage этого браузера.
+        </p>
+
+        <div class="ai-modal-actions">
+          <button class="ai-btn" type="button" data-ai-test>ПРОВЕРИТЬ СВЯЗЬ</button>
+          <button class="ai-btn ai-btn-primary" type="button" data-ai-save>СОХРАНИТЬ</button>
+        </div>
+      </div>
+    </div>
   `;
 }
 
