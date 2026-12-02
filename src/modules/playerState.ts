@@ -95,7 +95,8 @@ export function createPlayer(seed: number, setup: NewGameSetup = {}): PlayerStat
 
   const base: PlayerState = {
     id: `player-${seed.toString(16)}`,
-    name: `${first} ${last}`,    alias,
+    name: `${first} ${last}`,
+    alias,
     age: rng.int(23, 41),
     origin: rng.pick(ORIGINS),
     district: rng.pick(DISTRICTS),

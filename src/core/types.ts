@@ -113,7 +113,9 @@ export interface NewGameSetup {
   languages?: Record<string, number>;
 }
 
-export type LedgerKind = 'income' | 'expense' | 'rent' | 'debt' | 'fine' | 'transfer';export type CurrencyCode = 'RUB' | 'GBP' | 'EUR' | 'USD';
+export type LedgerKind = 'income' | 'expense' | 'rent' | 'debt' | 'fine' | 'transfer';
+
+export type CurrencyCode = 'RUB' | 'GBP' | 'EUR' | 'USD';
 
 export interface LedgerEntry {
   id: string;

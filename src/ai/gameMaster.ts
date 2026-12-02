@@ -12,10 +12,10 @@ import type { GameState, Injury, LogTone, NpcProfile, PlayerState, PoliceState }
 import { formatDelta, formatMoney } from '../core/money';
 import type { EventConsequences } from '../data/noirEvents';
 import { pickChoice, pickFallbackEvent } from '../data/eventPicker';
-import { NPC_TRAITS } from '../data/npcTraits';
+import { NPC_TRAITS, findNpcTrait, rollNpcProfile } from '../data/npcTraits';
 import type { Account } from '../modules/economy';
 import { addDebt, earn, spend } from '../modules/economy';
-import { adjustNpcAttitude, damagePlayer, makeInjury, tickPlayer, upsertNpc } from '../modules/playerState';
+import { adjustNpcAttitude, damagePlayer, findNpc, makeInjury, tickPlayer, upsertNpc } from '../modules/playerState';
 import { recordCrime } from '../modules/policeMemory';
 import { weatherLabel } from '../modules/weatherSystem';
 
@@ -196,7 +196,7 @@ export function buildSystemPrompt(): string {
     '— narrative: 2–4 абзаца, всего 6–12 предложений. Абзацы разделяй символом \\n\\n.',
     '— Пиши плоть мира: свет на льду, пар изо рта, запах мокрой шерсти и жареного лука, звук шагов, скрип тормозов, язык тела, взгляды, паузы.',
     '— Живые диалоги: реплики NPC в «…», с их интонацией, словарком и привычками из traits/voice.',
-    '— ЗАПРЕЩЕНО писать сухие сводки: «Работа выполнена: +128$», «Вы получили 200 кредитов», «Действие успешно». Никаких таблиц, списков и канцелярита.',
+    '— ЗАПРЕЩЕНО писать сухие сводки: «Работа выполнена: +128 ₽», «Вы получили 200 кредитов», «Действие успешно». Никаких таблиц, списков и канцелярита.',
     '— Не морализируй, не объясняй мораль сцены. Показывай последствия через детали.',
     '',
     'ЖЁСТКОСТЬ МИРА.',
@@ -235,10 +235,7 @@ export function buildSystemPrompt(): string {
 function traitVoice(traits: string[]): string {
   const found: string[] = [];
   for (const trait of traits) {
-    const needle = trait.trim().toLowerCase();
-    const match = NPC_TRAITS.find(
-      (entry) => entry.id.toLowerCase() === needle || entry.name.toLowerCase() === needle,
-    );
+    const match = findNpcTrait(trait);
     if (match) {
       found.push(`${match.name}: ${match.voice}`);
     }
@@ -521,7 +518,7 @@ async function requestOpenAiCompatible(
       model: settings.model.trim(),
       messages,
       temperature: 0.85,
-      max_tokens: 1200,
+      max_tokens: 1000,
     }),
   });
 
@@ -564,7 +561,7 @@ async function requestGemini(
       body: JSON.stringify({
         systemInstruction: system ? { parts: [{ text: system }] } : undefined,
         contents: [{ role: 'user', parts: [{ text: user }] }],
-        generationConfig: { temperature: 0.85, maxOutputTokens: 1200 },
+        generationConfig: { temperature: 0.85, maxOutputTokens: 1000 },
       }),
     },
   );
@@ -666,13 +663,44 @@ export function applyAiTurn(state: GameState, turn: AiTurn): GameState {
   return next;
 }
 
+/**
+ * Гарантирует каждому встреченному NPC 2–3 черты: сначала сохраняет уже
+ * известные и присланные моделью, затем добирает детерминированный ролл из
+ * `npcTraits.ts`. Профиль не меняется от хода к ходу при том же seed.
+ */
+function resolveNpcTraits(state: GameState, update: AiNpcUpdate): string[] {
+  const key = update.id || update.name;
+  const existing = findNpc(state.player, key) ?? findNpc(state.player, update.name);
+  const merged = [...(existing?.traits ?? []), ...update.traits]
+    .map((trait) => trait.trim())
+    .filter(Boolean)
+    .filter((trait, index, list) => list.findIndex((item) => item.toLowerCase() === trait.toLowerCase()) === index)
+    .slice(0, 3);
+
+  if (merged.length >= 2) {
+    return merged;
+  }
+
+  const rolled = rollNpcProfile(`${key}|${update.role}|${state.caseId}`, 2);
+  for (const trait of rolled) {
+    if (merged.length >= 3) {
+      break;
+    }
+    if (!merged.some((item) => item.toLowerCase() === trait.name.toLowerCase())) {
+      merged.push(trait.name);
+    }
+  }
+  return merged;
+}
+
 function applyNpcUpdate(state: GameState, update: AiNpcUpdate): void {
+  const traits = resolveNpcTraits(state, update);
   const profile: NpcProfile = {
     id: update.id ?? '',
     name: update.name,
     ...(update.alias ? { alias: update.alias } : {}),
     role: update.role,
-    traits: update.traits,
+    traits,
     attitude: update.attitude,
     ...(update.notes ? { notes: update.notes } : {}),
     metAtHour: state.hour,

@@ -196,7 +196,7 @@ function renderGame(state: GameState, ai: AiUiState): string {
         </div>
       </main>
       <footer class="site-footer">
-        <span>PROJECT: BLACK ICE · v0.1</span>
+        <span>PROJECT: BLACK ICE · v0.000002</span>
         <span>OFFLINE PWA · LOCAL AUTOSAVE</span>
         <span class="no-armor">NO PLOT ARMOR</span>
       </footer>

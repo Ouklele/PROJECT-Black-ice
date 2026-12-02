@@ -39,7 +39,7 @@ export const START_MENU: StartMenuContent = {
   title: 'PROJECT: BLACK ICE',
   subtitle: 'Город, где лёд, долги и старые улики решают всё.',
   tagline: 'Пиши действия словами — город запомнит ответ.',
-  versionLabel: 'Версия 0.1 · предальфа',
+  versionLabel: 'Версия 0.000002 · предальфа',
   actions: [
     {
       id: 'new-game',

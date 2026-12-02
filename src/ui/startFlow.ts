@@ -1,8 +1,8 @@
 ﻿/**
- * PROJECT: BLACK ICE вЂ” СЃС‚Р°СЂС‚РѕРІРѕРµ РјРµРЅСЋ Рё РєРѕРЅСЃС‚СЂСѓРєС‚РѕСЂ РїРµСЂСЃРѕРЅР°Р¶Р°.
+ * PROJECT: BLACK ICE — стартовое меню и конструктор персонажа.
  *
- * Р­РєСЂР°РЅ Р¶РёРІС‘С‚ РїРѕРІРµСЂС… РёРіСЂС‹ Рё РЅРµ Р·РЅР°РµС‚ Рѕ РµС‘ СЃРѕСЃС‚РѕСЏРЅРёРё: РѕРЅ СЃРѕР±РёСЂР°РµС‚ `NewGameSetup`
- * Рё РѕС‚РґР°С‘С‚ РµРіРѕ РЅР°СЂСѓР¶Сѓ РѕРґРЅРёРј РєРѕР»Р±СЌРєРѕРј.
+ * Экран живёт поверх игры и не знает о её состоянии: он собирает `NewGameSetup`
+ * и отдаёт его наружу одним колбэком.
  */
 
 import { CHARACTER_CREATION } from '../data/characterCreation';
@@ -41,14 +41,14 @@ interface Draft {
 const TRAIT_NAMES = new Map(NPC_TRAITS.map((trait) => [trait.id, trait.name]));
 const FLAW_NAMES = new Map(NPC_TRAITS.map((trait) => [trait.id, trait.name]));
 
+const STEP_TITLES = ['ПРОШЛОЕ', 'РОЛЬ', 'ИМЯ И РАЙОН', 'ЧЕРТЫ И ИЗЪЯН'];
+
 function traitLabel(map: Map<string, string>, id: string): string {
   return map.get(id) ?? id.replace(/[-_]+/g, ' ');
 }
 
-const STEP_TITLES = ['РџР РћРЁР›РћР•', 'Р РћР›Р¬', 'РРњРЇ Р Р РђР™РћРќ', 'Р§Р•Р РўР« Р РР—РЄРЇРќ'];
-
 function shortQuestion(prompt: string): string {
-  return prompt.length > 42 ? `${prompt.slice(0, 42).trim()}вЂ¦` : prompt;
+  return prompt.length > 42 ? `${prompt.slice(0, 42).trim()}…` : prompt;
 }
 
 function esc(value: string): string {
@@ -60,7 +60,7 @@ function esc(value: string): string {
     .replaceAll("'", '&#039;');
 }
 
-/** РЎС‚Р°СЂС‹Рµ СЃСѓРјРјС‹ РІ В«РґРѕР»Р»Р°СЂР°С…В» РєРѕРЅСЃС‚СЂСѓРєС‚РѕСЂР° РїРµСЂРµРІРѕРґРёРј РІ СЂСѓР±Р»Рё: Г—10, Р±РµР· РїСЂР°РІРєРё РґР°РЅРЅС‹С…. */
+/** Старые суммы в «долларах» конструктора переводим в рубли: ×10, без правки данных. */
 function legacyToRubles(value: number): number {
   if (!Number.isFinite(value) || value <= 0) {
     return 0;
@@ -69,7 +69,7 @@ function legacyToRubles(value: number): number {
 }
 
 function moneyText(value: number): string {
-  return `${legacyToRubles(value).toLocaleString('ru-RU')} в‚Ѕ`;
+  return `${legacyToRubles(value).toLocaleString('ru-RU')} ₽`;
 }
 
 export function mountStartFlow(options: StartFlowOptions): StartFlowHandle {
@@ -85,7 +85,7 @@ export function mountStartFlow(options: StartFlowOptions): StartFlowHandle {
     name: '',
     alias: '',
     age: '29',
-    district: CHARACTER_CREATION.namePool.districts[0] ?? 'РџРѕСЂС‚',
+    district: CHARACTER_CREATION.namePool.districts[0] ?? 'Порт',
     traitIds: [...(CHARACTER_CREATION.archetypes[0]?.defaultTraitIds ?? [])].slice(0, 4),
     flawId: CHARACTER_CREATION.archetypes[0]?.defaultFlawId ?? CHARACTER_CREATION.flawIds[0] ?? '',
     answers: {},
@@ -118,17 +118,17 @@ export function mountStartFlow(options: StartFlowOptions): StartFlowHandle {
 
           <div class="start-actions">
             <button class="start-action is-primary" type="button" data-start="new">
-              <span>${esc(START_MENU.actions.find((action) => action.id === 'new-game')?.label ?? 'РќРѕРІР°СЏ РёРіСЂР°')}</span>
+              <span>${esc(START_MENU.actions.find((action) => action.id === 'new-game')?.label ?? 'Новая игра')}</span>
               <small>${esc(START_MENU.actions.find((action) => action.id === 'new-game')?.hint ?? '')}</small>
             </button>
             <button class="start-action" type="button" data-start="continue" ${options.hasSave ? '' : 'disabled'}>
-              <span>РџСЂРѕРґРѕР»Р¶РёС‚СЊ</span>
-              <small>${options.hasSave ? 'Р’РµСЂРЅСѓС‚СЊСЃСЏ Рє РїРѕСЃР»РµРґРЅРµРјСѓ СЃРѕС…СЂР°РЅС‘РЅРЅРѕРјСѓ С…РѕРґСѓ.' : 'РЎРѕС…СЂР°РЅРµРЅРёСЏ РїРѕРєР° РЅРµС‚.'}</small>
+              <span>Продолжить</span>
+              <small>${options.hasSave ? 'Вернуться к последнему сохранённому ходу.' : 'Сохранения пока нет.'}</small>
             </button>
           </div>
 
           <details class="start-details">
-            <summary>РљР°Рє СЌС‚Рѕ СЂР°Р±РѕС‚Р°РµС‚</summary>
+            <summary>Как это работает</summary>
             <ul>
               ${START_MENU.controlsHint.map((line) => `<li>${esc(line)}</li>`).join('')}
             </ul>
@@ -148,7 +148,7 @@ export function mountStartFlow(options: StartFlowOptions): StartFlowHandle {
               <button class="step-card ${item.id === draft.originId ? 'is-selected' : ''}" type="button" data-origin="${item.id}">
                 <span class="step-card-title">${esc(item.label)}</span>
                 <span class="step-card-text">${esc(item.summary)}</span>
-                <span class="step-card-meta">${moneyText(item.startingCash)} РЅР°Р» В· РґРѕР»Рі ${moneyText(item.startingDebt)}</span>
+                <span class="step-card-meta">${moneyText(item.startingCash)} нал · долг ${moneyText(item.startingDebt)}</span>
                 <span class="step-card-hook">${esc(item.hook)}</span>
               </button>
             `,
@@ -167,8 +167,8 @@ export function mountStartFlow(options: StartFlowOptions): StartFlowHandle {
               <button class="step-card ${item.id === draft.archetypeId ? 'is-selected' : ''}" type="button" data-archetype="${item.id}">
                 <span class="step-card-title">${esc(item.label)}</span>
                 <span class="step-card-text">${esc(item.summary)}</span>
-                <span class="step-card-meta">РЎРР›Р¬РќРћ: ${esc(item.strengths.join(' В· '))}</span>
-                <span class="step-card-hook">РЎР›РђР‘Рћ: ${esc(item.weaknesses.join(' В· '))}</span>
+                <span class="step-card-meta">СИЛЬНО: ${esc(item.strengths.join(' · '))}</span>
+                <span class="step-card-hook">СЛАБО: ${esc(item.weaknesses.join(' · '))}</span>
               </button>
             `,
           )
@@ -182,19 +182,19 @@ export function mountStartFlow(options: StartFlowOptions): StartFlowHandle {
     return `
       <div class="step-form">
         <label class="step-field">
-          <span>РРјСЏ РІ РґРѕРєСѓРјРµРЅС‚Р°С…</span>
-          <input type="text" data-field="name" maxlength="40" value="${esc(draft.name)}" placeholder="РќР°РїСЂРёРјРµСЂ, Р’РёРєС‚РѕСЂ РЎРѕРєРѕР»РѕРІ" />
+          <span>Имя в документах</span>
+          <input type="text" data-field="name" maxlength="40" value="${esc(draft.name)}" placeholder="Например, Виктор Соколов" />
         </label>
         <label class="step-field">
-          <span>РљР»РёС‡РєР° РЅР° СѓР»РёС†Рµ</span>
-          <input type="text" data-field="alias" maxlength="32" value="${esc(draft.alias)}" placeholder="РќР°РїСЂРёРјРµСЂ, РЎС‚РµРєР»Рѕ" />
+          <span>Кличка на улице</span>
+          <input type="text" data-field="alias" maxlength="32" value="${esc(draft.alias)}" placeholder="Например, Стекло" />
         </label>
         <label class="step-field">
-          <span>Р’РѕР·СЂР°СЃС‚</span>
+          <span>Возраст</span>
           <input type="number" data-field="age" min="18" max="70" value="${esc(draft.age)}" />
         </label>
         <label class="step-field">
-          <span>Р Р°Р№РѕРЅ</span>
+          <span>Район</span>
           <select data-field="district">
             ${CHARACTER_CREATION.namePool.districts
               .map(
@@ -204,7 +204,7 @@ export function mountStartFlow(options: StartFlowOptions): StartFlowHandle {
               .join('')}
           </select>
         </label>
-        <p class="step-note">РџСЂРѕС€Р»РѕРµ: ${esc(originItem.label)}. ${esc(originItem.hook)}</p>
+        <p class="step-note">Прошлое: ${esc(originItem.label)}. ${esc(originItem.hook)}</p>
       </div>
     `;
   }
@@ -215,7 +215,7 @@ export function mountStartFlow(options: StartFlowOptions): StartFlowHandle {
     return `
       <div class="step-form">
         <div class="step-block">
-          <span class="step-block-title">Р§РµСЂС‚С‹ (2вЂ“4)</span>
+          <span class="step-block-title">Черты (2–4)</span>
           <div class="chip-row">
             ${traitPool
               .map(
@@ -230,7 +230,7 @@ export function mountStartFlow(options: StartFlowOptions): StartFlowHandle {
         </div>
 
         <div class="step-block">
-          <span class="step-block-title">РР·СЉСЏРЅ (СЂРѕРІРЅРѕ РѕРґРёРЅ)</span>
+          <span class="step-block-title">Изъян (ровно один)</span>
           <div class="chip-row">
             ${CHARACTER_CREATION.flawIds
               .map(
@@ -250,7 +250,7 @@ export function mountStartFlow(options: StartFlowOptions): StartFlowHandle {
               <label class="step-field">
                 <span>${esc(shortQuestion(question.prompt))}</span>
                 <select data-answer="${question.id}">
-                  <option value="">вЂ” РЅРµ РѕС‚РІРµС‡Р°С‚СЊ вЂ”</option>
+                  <option value="">— не отвечать —</option>
                   ${question.answers
                     .map(
                       (answer) =>
@@ -264,15 +264,15 @@ export function mountStartFlow(options: StartFlowOptions): StartFlowHandle {
           .join('')}
 
         <label class="step-field">
-          <span>РЎРІРѕР№ РєСЂСЋС‡РѕРє РґР»СЏ СЂРµР¶РёСЃСЃС‘СЂР°</span>
-          <input type="text" data-field="customHook" maxlength="160" value="${esc(draft.customHook)}" placeholder="РћРґРЅР° РґРµС‚Р°Р»СЊ, Р·Р° РєРѕС‚РѕСЂСѓСЋ Р·Р°С†РµРїРёС‚СЃСЏ РіРѕСЂРѕРґ" />
+          <span>Свой крючок для режиссёра</span>
+          <input type="text" data-field="customHook" maxlength="160" value="${esc(draft.customHook)}" placeholder="Одна деталь, за которую зацепится город" />
         </label>
 
         <div class="step-review">
-          <p><span>РљРўРћ</span> ${esc(draft.name || 'Р±РµР· РёРјРµРЅРё')} ${draft.alias ? `В«${esc(draft.alias)}В»` : ''}, ${esc(draft.age)}</p>
-          <p><span>Р“Р”Р•</span> ${esc(draft.district)} В· ${esc(origin().label)}</p>
-          <p><span>Р РћР›Р¬</span> ${esc(archetypeItem.label)}</p>
-          <p><span>РљРћРЁР•Р›РЃРљ</span> ${moneyText(origin().startingCash)} РЅР°Р» В· РґРѕР»Рі ${moneyText(origin().startingDebt)}</p>
+          <p><span>КТО</span> ${esc(draft.name || 'без имени')} ${draft.alias ? `«${esc(draft.alias)}»` : ''}, ${esc(draft.age)}</p>
+          <p><span>ГДЕ</span> ${esc(draft.district)} · ${esc(origin().label)}</p>
+          <p><span>РОЛЬ</span> ${esc(archetypeItem.label)}</p>
+          <p><span>КОШЕЛЁК</span> ${moneyText(origin().startingCash)} нал · долг ${moneyText(origin().startingDebt)}</p>
         </div>
       </div>
     `;
@@ -294,7 +294,7 @@ export function mountStartFlow(options: StartFlowOptions): StartFlowHandle {
         <div class="start-grain" aria-hidden="true"></div>
         <div class="start-card is-wide">
           <div class="creation-head">
-            <p class="start-version">Р”РћРЎР¬Р• / РЁРђР“ ${draft.step + 1} РР— ${STEP_TITLES.length}</p>
+            <p class="start-version">ДОСЬЕ / ШАГ ${draft.step + 1} ИЗ ${STEP_TITLES.length}</p>
             <h2 class="start-title is-small">${esc(STEP_TITLES[draft.step] ?? '')}</h2>
             <p class="start-subtitle">${esc(CHARACTER_CREATION.steps[draft.step]?.description ?? '')}</p>
           </div>
@@ -309,9 +309,9 @@ export function mountStartFlow(options: StartFlowOptions): StartFlowHandle {
           <div class="step-body">${body}</div>
 
           <div class="creation-nav">
-            <button class="start-action" type="button" data-nav="back">${draft.step === 0 ? 'Р’ РњР•РќР®' : 'РќРђР—РђР”'}</button>
+            <button class="start-action" type="button" data-nav="back">${draft.step === 0 ? 'В МЕНЮ' : 'НАЗАД'}</button>
             <button class="start-action is-primary" type="button" data-nav="${last ? 'start' : 'next'}">
-              ${last ? 'РћРўРљР Р«РўР¬ Р”РћРЎР¬Р•' : 'Р”РђР›Р¬РЁР•'}
+              ${last ? 'ОТКРЫТЬ ДОСЬЕ' : 'ДАЛЬШЕ'}
             </button>
           </div>
         </div>
@@ -473,4 +473,3 @@ export function mountStartFlow(options: StartFlowOptions): StartFlowHandle {
   render();
   return { destroy };
 }
-
